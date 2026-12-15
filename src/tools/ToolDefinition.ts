@@ -126,7 +126,6 @@ export interface Response {
       includePreservedConnections?: boolean;
     },
   ): void;
-  attachWebSocket(wsid: number): void;
 }
 
 /**
@@ -154,10 +153,6 @@ export type Context = Readonly<{
     options?: {confirmOverwrite?: boolean},
   ): Promise<{filename: string}>;
   waitForEventsAfterAction(action: () => Promise<unknown>): Promise<void>;
-  waitForTextOnPage(params: {
-    text: string;
-    timeout?: number | undefined;
-  }): Promise<Element>;
   getDevToolsData(): Promise<DevToolsData>;
   /**
    * Returns a reqid for a cdpRequestId.

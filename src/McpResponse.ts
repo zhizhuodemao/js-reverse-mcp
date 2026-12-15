@@ -23,10 +23,7 @@ import {
   getStatusFromRequestAsync,
   isRequestPending,
 } from './formatters/networkFormatter.js';
-import {
-  formatWebSocketConnectionShort,
-  formatWebSocketConnectionVerbose,
-} from './formatters/websocketFormatter.js';
+import {formatWebSocketConnectionShort} from './formatters/websocketFormatter.js';
 import {formatBrowserUrlForOutput} from './LocalFileAccess.js';
 import type {McpContext} from './McpContext.js';
 import type {ImageContent, TextContent} from './third_party/index.js';
@@ -56,7 +53,6 @@ export class McpResponse implements Response {
     urlFilter?: string;
     includePreservedConnections?: boolean;
   };
-  #attachedWebSocketId?: number;
   #structuredData: Record<string, unknown> = {};
 
   setStructuredContent(value: Record<string, unknown>): void {
@@ -141,10 +137,6 @@ export class McpResponse implements Response {
     };
   }
 
-  attachWebSocket(wsid: number): void {
-    this.#attachedWebSocketId = wsid;
-  }
-
   get includePages(): boolean {
     return this.#includePages;
   }
@@ -158,9 +150,6 @@ export class McpResponse implements Response {
   }
   get attachedNetworkRequestId(): number | undefined {
     return this.#attachedNetworkRequestId;
-  }
-  get attachedWebSocketId(): number | undefined {
-    return this.#attachedWebSocketId;
   }
   get networkRequestsPageIdx(): number | undefined {
     return this.#networkRequestsOptions?.pagination?.pageIdx;
@@ -457,14 +446,6 @@ export class McpResponse implements Response {
         })),
         pagination: paginatedData.pagination,
       });
-    }
-
-    // Single WebSocket connection details
-    if (this.#attachedWebSocketId !== undefined) {
-      const ws = context.getWebSocketById(this.#attachedWebSocketId);
-      response.push(
-        ...formatWebSocketConnectionVerbose(ws, this.#attachedWebSocketId),
-      );
     }
 
     const text: TextContent = {

@@ -71,56 +71,6 @@ export function formatWebSocketConnectionShort(
 }
 
 /**
- * Format a WebSocket connection with verbose details.
- */
-export function formatWebSocketConnectionVerbose(
-  ws: WebSocketData,
-  id: number,
-): string[] {
-  const lines: string[] = [];
-
-  lines.push(`## WebSocket Connection (wsid=${id})`);
-  lines.push(`URL: ${ws.connection.url}`);
-  lines.push(`Status: ${getStatusBadge(ws.connection.status)}`);
-  lines.push(`Created: ${formatTimestamp(ws.connection.createdAt)}`);
-
-  if (ws.connection.closedAt) {
-    lines.push(`Closed: ${formatTimestamp(ws.connection.closedAt)}`);
-  }
-
-  if (ws.connection.initiator) {
-    lines.push(`### Initiator`);
-    lines.push(`Type: ${ws.connection.initiator.type}`);
-    if (ws.connection.initiator.url) {
-      lines.push(`URL: ${ws.connection.initiator.url}`);
-    }
-    if (ws.connection.initiator.stack?.callFrames.length) {
-      lines.push(`Call Stack:`);
-      for (const frame of ws.connection.initiator.stack.callFrames.slice(
-        0,
-        5,
-      )) {
-        lines.push(
-          `  - ${frame.functionName || '(anonymous)'} at ${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`,
-        );
-      }
-    }
-  }
-
-  lines.push(`### Statistics`);
-  const frameCount = ws.frames.length;
-  const sentCount = ws.frames.filter(f => f.direction === 'sent').length;
-  const receivedCount = ws.frames.filter(
-    f => f.direction === 'received',
-  ).length;
-  lines.push(`Total frames: ${frameCount}`);
-  lines.push(`Sent: ${sentCount}`);
-  lines.push(`Received: ${receivedCount}`);
-
-  return lines;
-}
-
-/**
  * Format a single frame in detail.
  */
 export function formatWebSocketFrameDetail(

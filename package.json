@@ -38,6 +38,7 @@
     "start-debug": "DEBUG=mcp:* DEBUG_COLORS=false npm run build && node build/src/index.js",
     "test": "npm run build && npm run test:run",
     "test:run": "node build/scripts/run-tests.js",
+    "test:e2e": "npm run build && node --no-warnings=ExperimentalWarning --test-reporter spec --test-force-exit --test build/tests/e2e/mcp-e2e.e2e.js",
     "test:only": "npm run build && npm run test:run -- --test-only",
     "test:only:no-build": "npm run test:run -- --test-only",
     "test:update-snapshots": "npm run build && npm run test:run -- --test-update-snapshots",

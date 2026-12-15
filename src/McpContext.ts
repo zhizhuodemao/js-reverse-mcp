@@ -15,7 +15,7 @@ import {extractUrlLikeFromDevToolsTitle, urlsEqual} from './DevtoolsUtils.js';
 import type {TrafficSummary} from './formatters/websocketFormatter.js';
 import {assertLocalFileWriteAllowed} from './LocalFileAccess.js';
 import {NetworkCollector} from './PageCollector.js';
-import type {ListenerMap, RequestInitiator} from './PageCollector.js';
+import type {RequestInitiator} from './PageCollector.js';
 import type {
   BrowserContext,
   Debugger,
@@ -179,7 +179,16 @@ export class McpContext implements Context {
     try {
       let client;
       if (frame && frame !== page.mainFrame()) {
-        client = await this.sessionProvider.getSession(frame);
+        try {
+          client = await this.sessionProvider.getSession(frame);
+        } catch (frameError) {
+          if (frame.isDetached()) {
+            throw frameError;
+          }
+          // Same-origin iframes share the page's renderer process and CDP
+          // session; only OOPIFs have an independent CDP target.
+          client = await this.sessionProvider.getSession(page);
+        }
       } else {
         client = await this.sessionProvider.getSession(page);
       }
@@ -678,51 +687,5 @@ export class McpContext implements Context {
       return undefined;
     }
     return entry.summary;
-  }
-
-  async waitForTextOnPage({
-    text,
-    timeout,
-  }: {
-    text: string;
-    timeout?: number | undefined;
-  }): Promise<Element> {
-    const page = this.getSelectedPage();
-    const frames = page.frames();
-
-    // Use Promise.race with Playwright's getByText across all frames
-    const locators = frames.flatMap(frame => [
-      frame.getByRole('link', {name: text}),
-      frame.getByRole('button', {name: text}),
-      frame.getByText(text),
-    ]);
-
-    const waitPromises = locators.map(locator =>
-      locator.waitFor({timeout: timeout ?? 5000}).catch(() => null),
-    );
-
-    await Promise.race(waitPromises);
-    return undefined as unknown as Element;
-  }
-
-  /**
-   * We need to ignore favicon request as they make our test flaky
-   */
-  async setUpNetworkCollectorForTesting() {
-    this.#networkCollector = new NetworkCollector(
-      this.browserContext,
-      this.sessionProvider,
-      collect => {
-        return {
-          request: req => {
-            if (req.url().includes('favicon.ico')) {
-              return;
-            }
-            collect(req);
-          },
-        } as ListenerMap;
-      },
-    );
-    await this.#networkCollector.init();
   }
 }
