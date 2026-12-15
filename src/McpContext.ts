@@ -328,6 +328,9 @@ export class McpContext implements Context {
   async addInitScript(source: string, name?: string): Promise<InitScriptEntry> {
     const page = this.getSelectedPage();
     const session = await this.sessionProvider.getSession(page);
+    // Chromium only runs Page.addScriptToEvaluateOnNewDocument hooks on
+    // sessions where the Page domain is enabled.
+    await session.send('Page.enable');
     const result = (await session.send(
       'Page.addScriptToEvaluateOnNewDocument',
       {

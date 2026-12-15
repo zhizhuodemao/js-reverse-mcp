@@ -187,7 +187,9 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
           return;
         case '/b':
           res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
-          res.end(`<!doctype html><html><body><h1>Page B</h1></body></html>`);
+          res.end(
+            `<!doctype html><html><body><h1>Page B</h1><div id="ref">${req.headers.referer ?? ''}</div></body></html>`,
+          );
           return;
         case '/ws-page':
           res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
@@ -437,6 +439,30 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     // Invalid reqid=0 is rejected rather than returning empty success.
     const req0 = await callTool('get_network_request', {reqid: 0});
     assert.equal(req0.isError, true);
+
+    // list_cookies exposes HttpOnly cookie that document.cookie cannot read.
+    const allCookies = await callTool('list_cookies', {});
+    assert.equal(allCookies.isError, false);
+    const sidOnly = await callTool('list_cookies', {name: 'sid'});
+    const sidEntries = sidOnly.structured?.data?.cookies as Array<{
+      name: string;
+      value: string;
+      httpOnly: boolean;
+    }>;
+    assert.equal(sidEntries.length, 1);
+    assert.equal(sidEntries[0].value, 'secret-http-only');
+    assert.equal(sidEntries[0].httpOnly, true);
+
+    // get_request_initiator accepts unified reqid parameter.
+    const ranList = await callTool('list_network_requests', {
+      urlFilter: '/ran',
+    });
+    const ranId = (
+      ranList.structured?.data?.requests as Array<{reqid: number}>
+    )[0].reqid;
+    const initiator = await callTool('get_request_initiator', {reqid: ranId});
+    assert.equal(initiator.isError, false);
+    assert.equal(initiator.structured?.data?.reqid, ranId);
   });
 
   await test('sources: search_in_sources, get_script_source 4000/4001 boundary, offset read, and save_script_source', async () => {
@@ -579,6 +605,145 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       function: '() => window.__tokenResult',
     });
     assert.match(finalVal.text, /tok-30/);
+
+    // Inline/eval breakpoint via scriptId coordinates (restorable=false).
+    const evalDef = await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { window.__evalAdd = new Function("x", ["const eval" + "Step = x + 7;", "ret" + "urn eval" + "Step * 3;"].join("\\n")); return typeof window.__evalAdd; }',
+    });
+    assert.equal(evalDef.isError, false);
+    const evalMatch = await callTool('search_in_sources', {
+      query: 'return evalStep * 3;',
+    });
+    const evalMatches = evalMatch.structured?.data?.matches as Array<{
+      scriptId: string;
+      lineNumber: number;
+    }>;
+    assert.equal(evalMatches.length, 1);
+    const evalScriptId = evalMatches[0].scriptId;
+
+    const evalBp = await callTool('set_breakpoint', {
+      scriptId: evalScriptId,
+      lineNumber: evalMatches[0].lineNumber,
+      columnNumber: 0,
+    });
+    assert.equal(evalBp.isError, false);
+    assert.equal(evalBp.structured?.data?.restorable, false);
+
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { setTimeout(() => { window.__evalOut = window.__evalAdd(4); }, 30); return "scheduled"; }',
+    });
+    let evalPaused = await callTool('get_paused_info', {includeScopes: true});
+    for (
+      let i = 0;
+      i < 30 && evalPaused.structured?.data?.paused !== true;
+      i++
+    ) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      evalPaused = await callTool('get_paused_info', {includeScopes: true});
+    }
+    assert.equal(evalPaused.structured?.data?.paused, true);
+    assert.match(evalPaused.text, /evalStep: 11/);
+    await callTool('pause_or_resume', {action: 'resume'});
+    await callTool('remove_breakpoint', {action: 'remove_all'});
+    const evalOut = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => window.__evalOut',
+    });
+    assert.match(evalOut.text, /33/);
+  });
+
+  await test('init scripts, explicit referer, and strict parameter constraints', async () => {
+    // Register pre-load init script, reload, verify execution before page scripts, then remove.
+    const added = await callTool('add_init_script', {
+      name: 'pre-hook',
+      source: 'window.__preLoadHook = "injected-before-dom";',
+    });
+    assert.equal(added.isError, false);
+    const scriptId = added.structured?.data?.id as string;
+    assert.ok(scriptId);
+
+    const listedInit = await callTool('list_init_scripts', {});
+    assert.equal((listedInit.structured?.data?.scripts as unknown[]).length, 1);
+
+    const reloaded = await callTool('navigate_page', {type: 'reload'});
+    assert.equal(reloaded.isError, false);
+    const hookVal = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => window.__preLoadHook',
+    });
+    assert.match(hookVal.text, /injected-before-dom/);
+
+    const removedInit = await callTool('remove_init_script', {id: scriptId});
+    assert.equal(removedInit.isError, false);
+    assert.equal(removedInit.structured?.data?.remainingCount, 0);
+
+    await callTool('navigate_page', {type: 'reload'});
+    const hookAfterRemove = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => typeof window.__preLoadHook',
+    });
+    assert.match(hookAfterRemove.text, /undefined/);
+
+    // Explicit referer: omitted sends no hidden Google referer; explicit value is sent.
+    await callTool('navigate_page', {url: `${baseUrl}/b`});
+    const noRef = await callTool('evaluate_script', {
+      function: '() => document.getElementById("ref")?.textContent',
+    });
+    assert.doesNotMatch(noRef.text, /google\.com/);
+
+    await callTool('navigate_page', {
+      url: `${baseUrl}/b`,
+      referer: 'https://custom.example/from',
+    });
+    const customRef = await callTool('evaluate_script', {
+      function: '() => document.getElementById("ref")?.textContent',
+    });
+    assert.match(customRef.text, /https:\/\/custom\.example\/from/);
+
+    // Restore /a for subsequent page/frame/cookie tests.
+    await callTool('navigate_page', {url: `${baseUrl}/a`});
+
+    // Strict parameter constraints reject invalid/conflicting combinations.
+    assert.equal(
+      (
+        await callTool('evaluate_script', {
+          frameIndex: 0,
+          function: '() => 1',
+        })
+      ).structured?.error?.code,
+      'PRECONDITION_FAILED',
+    );
+    assert.equal(
+      (
+        await callTool('navigate_page', {
+          type: 'reload',
+          url: `${baseUrl}/a`,
+        })
+      ).structured?.error?.code,
+      'INVALID_ARGUMENT',
+    );
+    assert.equal(
+      (
+        await callTool('take_screenshot', {
+          format: 'png',
+          quality: 80,
+        })
+      ).structured?.error?.code,
+      'INVALID_ARGUMENT',
+    );
+    assert.equal(
+      (
+        await callTool('get_paused_info', {
+          includeScopes: false,
+          frameIndex: 0,
+        })
+      ).structured?.error?.code,
+      'INVALID_ARGUMENT',
+    );
   });
 
   await test('pages, frames, click_element, screenshot, and clear_site_data', async () => {
@@ -625,10 +790,12 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.doesNotMatch(cookieAfter.text, /visible=v1/);
 
-    // Cross-page scoping: open page B then switch back to A.
+    // Cross-page scoping: open page B, list_pages, then switch back to A.
     const pageB = await callTool('new_page', {url: `${baseUrl}/b`});
     assert.equal(pageB.isError, false);
-    const pages = pageB.structured?.data?.pages as Array<{
+    const listedPages = await callTool('list_pages', {});
+    assert.equal(listedPages.isError, false);
+    const pages = listedPages.structured?.data?.pages as Array<{
       pageIdx: number;
       url: string;
     }>;

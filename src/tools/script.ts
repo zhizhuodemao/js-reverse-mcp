@@ -9,7 +9,6 @@ import path from 'node:path';
 
 import {openLocalFileReadAllowed} from '../LocalFileAccess.js';
 import {zod} from '../third_party/index.js';
-import type {JSHandle} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
 
 import {ToolCategory} from './categories.js';
@@ -452,9 +451,9 @@ export const evaluateScript = defineTool({
     }
 
     const terminateExecution = () => context.terminateExecution();
+    const frame = context.getSelectedFrame();
 
     if (mainWorld ?? false) {
-      const frame = context.getSelectedFrame();
       const result = await runCancellableEvaluation(
         request.signal,
         terminateExecution,
@@ -475,30 +474,13 @@ export const evaluateScript = defineTool({
       return;
     }
 
-    let fnHandle: JSHandle<unknown> | undefined;
-    try {
-      const frame = context.getSelectedFrame();
-      fnHandle = await runCancellableEvaluation(
+    await context.waitForEventsAfterAction(async () => {
+      const result = await runCancellableEvaluation(
         request.signal,
         terminateExecution,
-        () => frame.evaluateHandle(`(${wrapResultAsync()})`),
+        () => frame.evaluate(`(${wrapResultAsync()})()`),
       );
-      await context.waitForEventsAfterAction(async () => {
-        const result = await runCancellableEvaluation(
-          request.signal,
-          terminateExecution,
-          () =>
-            frame.evaluate(async fn => {
-              // @ts-expect-error no types.
-              return await fn();
-            }, fnHandle),
-        );
-        await handleEvalResult(result as string);
-      });
-    } finally {
-      if (fnHandle) {
-        await fnHandle.dispose();
-      }
-    }
+      await handleEvalResult(result as string);
+    });
   },
 });
