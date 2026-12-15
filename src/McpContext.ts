@@ -28,6 +28,8 @@ import {ToolError} from './ToolError.js';
 import {CLOSE_PAGE_ERROR} from './tools/ToolDefinition.js';
 import type {
   Context,
+  DeviceEmulationOptions,
+  DeviceEmulationState,
   DevToolsData,
   InitScriptEntry,
   ToolCapability,
@@ -73,6 +75,8 @@ export class McpContext implements Context {
     Map<number, {version: number; summary: TrafficSummary}>
   >();
   #initScripts = new WeakMap<Page, Map<string, InitScriptEntry>>();
+  #blockedUrls = new WeakMap<Page, string[]>();
+  #deviceEmulation = new WeakMap<Page, DeviceEmulationState>();
 
   private constructor(browserContext: BrowserContext, logger: Debugger) {
     this.browserContext = browserContext;
@@ -198,6 +202,8 @@ export class McpContext implements Context {
         await this.#debuggerContext.restoreBreakpoints(savedBreakpoints);
       }
       await this.#debuggerContext.restoreXHRBreakpoints();
+      await this.#debuggerContext.restoreEventListenerBreakpoints();
+      await this.#debuggerContext.restorePauseOnExceptions();
     } catch (error) {
       this.logger('Failed to initialize debugger context', error);
       throw error;
@@ -398,6 +404,106 @@ export class McpContext implements Context {
       }
     }
     return {removedIds, failedIds};
+  }
+
+  async setBlockedUrls(urls: string[]): Promise<string[]> {
+    const page = this.getSelectedPage();
+    const session = await this.sessionProvider.getSession(page);
+    const deduped = [...new Set(urls)];
+    await session.send('Network.setBlockedURLs', {urls: deduped});
+    this.#blockedUrls.set(page, deduped);
+    return [...deduped];
+  }
+
+  getBlockedUrls(): string[] {
+    const page = this.getSelectedPage();
+    return [...(this.#blockedUrls.get(page) ?? [])];
+  }
+
+  async emulateDevice(
+    options: DeviceEmulationOptions,
+  ): Promise<DeviceEmulationState> {
+    const page = this.getSelectedPage();
+    const session = await this.sessionProvider.getSession(page);
+    const prev = this.#deviceEmulation.get(page) ?? {active: false};
+
+    if (options.width !== undefined && options.height !== undefined) {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width: options.width,
+        height: options.height,
+        deviceScaleFactor: options.deviceScaleFactor ?? 2,
+        mobile: options.mobile ?? true,
+      });
+    }
+
+    if (options.hasTouch !== undefined) {
+      await session.send('Emulation.setTouchEmulationEnabled', {
+        enabled: options.hasTouch,
+        maxTouchPoints: options.hasTouch ? 5 : 0,
+      });
+    }
+
+    if (options.userAgent !== undefined) {
+      await session.send('Emulation.setUserAgentOverride', {
+        userAgent: options.userAgent,
+        ...(options.locale ? {acceptLanguage: options.locale} : {}),
+        ...(options.platform ? {platform: options.platform} : {}),
+      });
+    }
+
+    if (options.locale !== undefined) {
+      try {
+        await session.send('Emulation.setLocaleOverride', {
+          locale: options.locale,
+        });
+      } catch (error) {
+        // Chromium throws if another override is already active with the same locale.
+        const msg = error instanceof Error ? error.message : String(error);
+        if (!/Another locale override is already in effect/i.test(msg)) {
+          throw error;
+        }
+      }
+    }
+
+    if (options.timezoneId !== undefined) {
+      await session.send('Emulation.setTimezoneOverride', {
+        timezoneId: options.timezoneId,
+      });
+    }
+
+    const next: DeviceEmulationState = {
+      active: true,
+      preset: options.preset ?? prev.preset,
+      width: options.width ?? prev.width,
+      height: options.height ?? prev.height,
+      deviceScaleFactor:
+        options.width !== undefined
+          ? (options.deviceScaleFactor ?? 2)
+          : prev.deviceScaleFactor,
+      mobile:
+        options.width !== undefined ? (options.mobile ?? true) : prev.mobile,
+      hasTouch: options.hasTouch ?? prev.hasTouch,
+      userAgent: options.userAgent ?? prev.userAgent,
+      locale: options.locale ?? prev.locale,
+      timezoneId: options.timezoneId ?? prev.timezoneId,
+    };
+    this.#deviceEmulation.set(page, next);
+    return {...next};
+  }
+
+  async resetDeviceEmulation(): Promise<void> {
+    const page = this.getSelectedPage();
+    const session = await this.sessionProvider.getSession(page);
+    await session.send('Emulation.clearDeviceMetricsOverride');
+    await session.send('Emulation.setTouchEmulationEnabled', {enabled: false});
+    await session.send('Emulation.setUserAgentOverride', {userAgent: ''});
+    await session
+      .send('Emulation.setLocaleOverride', {})
+      .catch(() => undefined);
+    await session
+      .send('Emulation.setTimezoneOverride', {timezoneId: ''})
+      .catch(() => undefined);
+    this.#deviceEmulation.delete(page);
   }
 
   getNetworkRequestById(reqid: number): HTTPRequest {

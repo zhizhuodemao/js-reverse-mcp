@@ -5,11 +5,15 @@
  */
 
 import {
+  breakOnDom,
+  breakOnEvent,
   breakOnXhr,
   listBreakpoints,
   removeBreakpoint,
   setBreakpoint,
+  setPauseOnExceptions,
 } from './breakpoints.js';
+import {emulateDevice} from './emulation.js';
 import {
   getPausedInfo,
   getRequestInitiator,
@@ -28,6 +32,7 @@ import {
   getNetworkRequest,
   listNetworkRequests,
   saveNetworkRequest,
+  setBlockedUrls,
 } from './network.js';
 import {listPages, navigatePage, newPage, selectPage} from './pages.js';
 import {screenshot} from './screenshot.js';
@@ -75,11 +80,13 @@ export const ALL_TOOLS: readonly ToolDefinition[] = createToolRegistry([
   // Browser state
   listCookies,
   clearSiteData,
+  emulateDevice,
   // Network and WebSocket
   listNetworkRequests,
   getNetworkRequest,
   saveNetworkRequest,
   clearNetworkRequests,
+  setBlockedUrls,
   listWebSocketConnections,
   getWebSocketMessages,
   // Sources
@@ -90,6 +97,9 @@ export const ALL_TOOLS: readonly ToolDefinition[] = createToolRegistry([
   // Breakpoints and pre-load scripts
   setBreakpoint,
   breakOnXhr,
+  breakOnEvent,
+  breakOnDom,
+  setPauseOnExceptions,
   removeBreakpoint,
   listBreakpoints,
   addInitScript,

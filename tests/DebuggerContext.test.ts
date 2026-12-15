@@ -291,8 +291,13 @@ test('removeAllBreakpoints reports partial failures honestly', async () => {
   assert.deepEqual(await context.removeAllBreakpoints(), {
     removedCode: 0,
     removedXHR: 1,
+    removedEvent: 0,
+    removedDOM: 0,
+    resetExceptions: false,
     failedCode: [breakpoint.breakpointId],
     failedXHR: [],
+    failedEvent: [],
+    failedDOM: [],
   });
   assert.equal(context.getBreakpoints().length, 1);
   assert.equal(context.getXHRBreakpoints().length, 0);

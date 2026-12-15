@@ -379,10 +379,12 @@ export const navigatePage = defineTool({
 
     assertBrowserUrlAllowed(page.url());
 
-    // Restore XHR breakpoints after navigation — Chrome resets
-    // DOMDebugger state on page navigation.
+    // Restore XHR/event breakpoints and exception pause state after navigation
+    // — Chrome resets DOMDebugger state on page navigation.
     if (navigationCompleted && debugger_.isEnabled()) {
       await debugger_.restoreXHRBreakpoints();
+      await debugger_.restoreEventListenerBreakpoints();
+      await debugger_.restorePauseOnExceptions();
     }
 
     await appendPagesSnapshot(response, context);

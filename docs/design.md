@@ -38,7 +38,7 @@ src/main.ts                 CLI 参数解析、Server 装配、优雅退出
   ▼
 src/executeTool.ts          唯一执行管线：全局 Mutex → URL 守卫 → 按需能力初始化 → Handler → 错误归一化
   │
-  ├── src/tools/registry.ts 显式工具清单（34 个正交工具）
+  ├── src/tools/registry.ts 显式工具清单（39 个正交工具）
   ├── src/tools/*.ts        输入契约校验、编排与输出装配
   ├── src/domains/*         纯领域查询、编解码、流量分析与纯渲染（不依赖 MCP 传输层）
   └── src/McpResponse.ts    纯响应信封（text / image / structuredContent）

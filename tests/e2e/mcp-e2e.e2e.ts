@@ -127,6 +127,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
   const fixtureState = {
     ranCount: 0,
     doneCount: 0,
+    blockedHits: 0,
     slowPending: [] as http.ServerResponse[],
     wsSockets: new Set<Socket>(),
   };
@@ -189,8 +190,15 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
         case '/b':
           res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
           res.end(
-            `<!doctype html><html><body><h1>Page B</h1><div id="ref">${req.headers.referer ?? ''}</div></body></html>`,
+            `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><h1>Page B</h1><div id="ref">${req.headers.referer ?? ''}</div><div id="ua">${req.headers['user-agent'] ?? ''}</div></body></html>`,
           );
+          return;
+        case '/blocked-script.js':
+          fixtureState.blockedHits++;
+          res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+          });
+          res.end('window.__blockedLoaded = true;');
           return;
         case '/ws-page':
           res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
@@ -349,9 +357,9 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     }
   });
 
-  await test('exposes exactly 34 orthogonal tools without list_console_messages', async () => {
+  await test('exposes exactly 39 orthogonal tools without list_console_messages', async () => {
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 34);
+    assert.equal(listed.tools.length, 39);
     assert.equal(
       listed.tools.some(tool => tool.name === 'list_console_messages'),
       false,
@@ -895,5 +903,155 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       (frame0.structured?.data?.frame as {payloadData: string}).payloadData,
       /ping/,
     );
+  });
+
+  await test('emulate_device, set_blocked_urls, and special breakpoints (exception, event, DOM)', async () => {
+    // Switch back to page A.
+    const listedPages = await callTool('list_pages', {});
+    const pages = listedPages.structured?.data?.pages as Array<{
+      pageIdx: number;
+      url: string;
+    }>;
+    const pageAIdx = pages.find(p => p.url.endsWith('/a'))?.pageIdx;
+    assert.notEqual(pageAIdx, undefined);
+    await callTool('select_page', {pageIdx: pageAIdx});
+
+    // 1. Mobile emulation (preset=iphone): real HTTP UA + viewport + touch, then reset.
+    const emu = await callTool('emulate_device', {preset: 'iphone'});
+    assert.equal(emu.isError, false);
+    assert.equal(emu.structured?.data?.active, true);
+    assert.equal(emu.structured?.data?.width, 390);
+
+    await callTool('navigate_page', {url: `${baseUrl}/b`});
+    const mobileProbe = await callTool('evaluate_script', {
+      function:
+        '() => ({ serverUa: document.getElementById("ua")?.textContent, w: window.innerWidth, touch: navigator.maxTouchPoints })',
+    });
+    const probeVal = mobileProbe.structured?.data?.value as {
+      serverUa: string;
+      w: number;
+      touch: number;
+    };
+    assert.match(probeVal.serverUa, /iPhone/);
+    assert.equal(probeVal.w, 390);
+    assert.ok(probeVal.touch > 0);
+
+    const resetEmu = await callTool('emulate_device', {reset: true});
+    assert.equal(resetEmu.isError, false);
+    assert.equal(resetEmu.structured?.data?.active, false);
+
+    await callTool('navigate_page', {url: `${baseUrl}/b`});
+    const desktopProbe = await callTool('evaluate_script', {
+      function: '() => document.getElementById("ua")?.textContent',
+    });
+    assert.doesNotMatch(desktopProbe.text, /iPhone/);
+
+    // Return to /a for blocked URL & special breakpoint tests.
+    await callTool('navigate_page', {url: `${baseUrl}/a`});
+
+    // 2. Network URL blocking: blocks matching requests and unblocks with [].
+    fixtureState.blockedHits = 0;
+    const blocked = await callTool('set_blocked_urls', {
+      urls: ['*blocked-script.js*'],
+    });
+    assert.equal(blocked.isError, false);
+    assert.equal(blocked.structured?.data?.count, 1);
+
+    const blockedFetch = await callTool('evaluate_script', {
+      function:
+        'async () => { try { await fetch("/blocked-script.js"); return "ok"; } catch (e) { return "blocked:" + e.name; } }',
+    });
+    assert.match(blockedFetch.text, /blocked:/);
+    assert.equal(fixtureState.blockedHits, 0);
+
+    const unblocked = await callTool('set_blocked_urls', {urls: []});
+    assert.equal(unblocked.isError, false);
+    const unblockedFetch = await callTool('evaluate_script', {
+      function:
+        'async () => { const r = await fetch("/blocked-script.js"); return r.status; }',
+    });
+    assert.match(unblockedFetch.text, /200/);
+    assert.equal(fixtureState.blockedHits, 1);
+
+    const waitForPaused = async () => {
+      let info = await callTool('get_paused_info', {includeScopes: false});
+      for (let i = 0; i < 30 && info.structured?.data?.paused !== true; i++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        info = await callTool('get_paused_info', {includeScopes: false});
+      }
+      return info;
+    };
+
+    // 3. Pause on caught exceptions.
+    const excOn = await callTool('set_pause_on_exceptions', {state: 'all'});
+    assert.equal(excOn.isError, false);
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { setTimeout(() => { try { throw new Error("caught-secret"); } catch (e) { window.__caughtMsg = e.message; } }, 30); return "scheduled"; }',
+    });
+    const excPaused = await waitForPaused();
+    assert.equal(excPaused.structured?.data?.paused, true);
+    assert.equal(excPaused.structured?.data?.reason, 'exception');
+    await callTool('pause_or_resume', {action: 'resume'});
+    await callTool('set_pause_on_exceptions', {state: 'none'});
+    const caughtMsg = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => window.__caughtMsg',
+    });
+    assert.match(caughtMsg.text, /caught-secret/);
+
+    // 4. Event listener breakpoint (click).
+    const evBp = await callTool('break_on_event', {eventName: 'click'});
+    assert.equal(evBp.isError, false);
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { setTimeout(() => document.getElementById("act-btn").click(), 30); return "scheduled"; }',
+    });
+    const evPaused = await waitForPaused();
+    assert.equal(evPaused.structured?.data?.paused, true);
+    await callTool('pause_or_resume', {action: 'resume'});
+    const evRemoved = await callTool('remove_breakpoint', {
+      action: 'remove_event',
+      eventName: 'click',
+    });
+    assert.equal(evRemoved.isError, false);
+
+    // 5. DOM mutation breakpoint (attribute-modified) + list_breakpoints + remove_dom.
+    const domBp = await callTool('break_on_dom', {
+      selector: '#out',
+      type: 'attribute-modified',
+    });
+    assert.equal(domBp.isError, false);
+    assert.equal(domBp.structured?.data?.restorable, false);
+    const domBpId = domBp.structured?.data?.breakpointId as string;
+
+    const listedBps = await callTool('list_breakpoints', {});
+    assert.equal(listedBps.structured?.data?.pauseOnExceptions, 'none');
+    assert.ok(
+      (
+        listedBps.structured?.data?.breakpoints as Array<{
+          kind: string;
+          breakpointId?: string;
+        }>
+      ).some(b => b.kind === 'dom' && b.breakpointId === domBpId),
+    );
+
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { setTimeout(() => document.getElementById("out").setAttribute("data-sig", "v2"), 30); return "scheduled"; }',
+    });
+    const domPaused = await waitForPaused();
+    assert.equal(domPaused.structured?.data?.paused, true);
+    assert.equal(domPaused.structured?.data?.reason, 'DOM');
+    await callTool('pause_or_resume', {action: 'resume'});
+
+    const domRemoved = await callTool('remove_breakpoint', {
+      action: 'remove_dom',
+      breakpointId: domBpId,
+    });
+    assert.equal(domRemoved.isError, false);
   });
 });

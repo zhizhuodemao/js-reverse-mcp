@@ -143,7 +143,7 @@ npm run build
 
 **何时开 `--cloak`**：只在以上还不够、被站点指纹拦截时才用。详见 [docs/cloak.md](docs/cloak.md)。
 
-## 工具列表（34 个）
+## 工具列表（39 个）
 
 ### 页面与导航
 
@@ -171,18 +171,21 @@ npm run build
 
 ### 断点、预注入与执行控制
 
-| 工具                 | 描述                                                           |
-| -------------------- | -------------------------------------------------------------- |
-| `set_breakpoint`     | 按 URL 坐标、`scriptId` 坐标（支持 inline/eval）或文本设置断点 |
-| `break_on_xhr`       | 按 URL 子串设置 XHR/Fetch 断点                                 |
-| `remove_breakpoint`  | 按显式 action 移除单个代码断点、单个 XHR 断点或全部断点        |
-| `list_breakpoints`   | 列出所有活动代码断点与 XHR 断点（只读）                        |
-| `add_init_script`    | 注册当前页文档加载前主世界预注入脚本（后续导航/刷新生效）      |
-| `list_init_scripts`  | 列出当前页已注册的预注入脚本（只读）                           |
-| `remove_init_script` | 按 ID 或 `all=true` 移除当前页预注入脚本                       |
-| `get_paused_info`    | 查询当前暂停态（未暂停返回 `paused: false`）、调用栈与作用域   |
-| `pause_or_resume`    | 用显式 action 暂停或恢复执行                                   |
-| `step`               | 单步调试（`over`/`into`/`out`），返回位置、参数与源码片段      |
+| 工具                      | 描述                                                           |
+| ------------------------- | -------------------------------------------------------------- |
+| `set_breakpoint`          | 按 URL 坐标、`scriptId` 坐标（支持 inline/eval）或文本设置断点 |
+| `break_on_xhr`            | 按 URL 子串设置 XHR/Fetch 断点                                 |
+| `break_on_event`          | 按事件名（如 `click`、`submit`、`message`）设置事件监听断点    |
+| `break_on_dom`            | 在单个 DOM 节点上设置子树/属性/移除变更断点                    |
+| `set_pause_on_exceptions` | 设置异常暂停模式（`none` / `uncaught` / `all`）                |
+| `remove_breakpoint`       | 按显式 action 移除单个代码/XHR/事件/DOM 断点或全部断点         |
+| `list_breakpoints`        | 列出所有活动代码/XHR/事件/DOM 断点与异常暂停状态（只读）       |
+| `add_init_script`         | 注册当前页文档加载前主世界预注入脚本（后续导航/刷新生效）      |
+| `list_init_scripts`       | 列出当前页已注册的预注入脚本（只读）                           |
+| `remove_init_script`      | 按 ID 或 `all=true` 移除当前页预注入脚本                       |
+| `get_paused_info`         | 查询当前暂停态（未暂停返回 `paused: false`）、调用栈与作用域   |
+| `pause_or_resume`         | 用显式 action 暂停或恢复执行                                   |
+| `step`                    | 单步调试（`over`/`into`/`out`），返回位置、参数与源码片段      |
 
 ### 网络与 WebSocket
 
@@ -192,6 +195,7 @@ npm run build
 | `get_network_request`        | 按 `reqid` 读取单条请求的有界详情（只读）                              |
 | `save_network_request`       | 按 `reqid` 导出完整无截断的 headers/body/query 到本地文件              |
 | `clear_network_requests`     | 清空当前页内存中的请求队列、body cache 与 initiator 映射               |
+| `set_blocked_urls`           | 按通配模式列表屏蔽当前页后续网络请求（传 `[]` 清空）                   |
 | `get_request_initiator`      | 按 `reqid` 获取触发请求的 JavaScript 调用栈（只读）                    |
 | `list_websocket_connections` | 列出当前页已捕获的 WebSocket 连接（只读）                              |
 | `get_websocket_messages`     | 按 `wsid` 读取 WebSocket 帧列表、单帧详情或载荷模式聚类（只读）        |
@@ -202,6 +206,7 @@ npm run build
 | ----------------- | ----------------------------------------------------------------------------------------- |
 | `list_cookies`    | 读取当前页 HTTP(S) frames 生效的完整 Cookie，含 `HttpOnly`/`Secure`/`SameSite`（只读）    |
 | `clear_site_data` | 清理当前站点相关 cookies、origin storage 和 sessionStorage；可显式选择清理全局 HTTP cache |
+| `emulate_device`  | 浏览器底层移动/设备仿真（视口、DPR、触控、HTTP UA、locale、时区；`reset=true` 还原）      |
 
 ### 运行时求值
 
@@ -337,7 +342,7 @@ CLI 保持精简，所有 flag 都是可选项。**99% 场景默认即可**。�
 
 ## Agent 路由评测（维护者）
 
-`npm run eval:routing:validate` 会离线校验实际 MCP `tools/list`、server instructions 与 `evals/tool-routing.json` 的 37 条工具选择契约；该命令不会访问模型端点，并已纳入 presubmit。
+`npm run eval:routing:validate` 会离线校验实际 MCP `tools/list`、server instructions 与 `evals/tool-routing.json` 的 42 条工具选择契约；该命令不会访问模型端点，并已纳入 presubmit。
 
 真实模型评测是显式 opt-in，会逐条调用 OpenAI-compatible Chat Completions 端点并可能产生费用：
 

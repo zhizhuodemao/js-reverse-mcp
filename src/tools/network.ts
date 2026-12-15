@@ -294,3 +294,42 @@ export const clearNetworkRequests = defineTool({
     response.setStructuredContent({requestCount, reclaimedBytes});
   },
 });
+
+export const setBlockedUrls = defineTool({
+  name: 'set_blocked_urls',
+  description:
+    'Replaces the CDP Network.setBlockedURLs wildcard pattern list on the selected page (e.g. ["*anti-debug*", "*analytics*"]). Pass an empty array [] to clear all blocked URLs. Affects future requests on the selected page only.',
+  annotations: {
+    title: 'Set Blocked URLs',
+    category: ToolCategory.NETWORK,
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+  },
+  capabilities: ['network'],
+  outputSchema: createToolOutputSchema({
+    urls: zod.array(zod.string()),
+    count: zod.number().int(),
+  }),
+  schema: {
+    urls: zod
+      .array(zod.string().trim().min(1))
+      .describe(
+        'Complete list of CDP URL wildcard patterns to block on the selected page. Replaces any prior list; pass [] to unblock all.',
+      ),
+  },
+  handler: async (request, response, context) => {
+    const blocked = await context.setBlockedUrls(request.params.urls);
+    if (blocked.length === 0) {
+      response.appendResponseLine('Cleared all blocked URL patterns.');
+    } else {
+      response.appendResponseLine(
+        `Blocking ${blocked.length} URL pattern(s) on the selected page:`,
+      );
+      for (const pattern of blocked) {
+        response.appendResponseLine(`- ${pattern}`);
+      }
+    }
+    response.setStructuredContent({urls: blocked, count: blocked.length});
+  },
+});

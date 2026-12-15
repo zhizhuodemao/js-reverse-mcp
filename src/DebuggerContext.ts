@@ -8,6 +8,8 @@ import type {Protocol} from 'devtools-protocol';
 
 import {addCdpEventListener, removeCdpEventListener} from './CdpEvents.js';
 import type {CDPSession} from './third_party/index.js';
+import {ToolError} from './ToolError.js';
+import {createPositiveIdGenerator} from './utils/idGenerator.js';
 
 export interface ScriptInfo {
   scriptId: string;
@@ -18,6 +20,26 @@ export interface ScriptInfo {
   endColumn: number;
   hash: string;
   sourceMapURL?: string;
+}
+
+export type PauseOnExceptionsState = 'none' | 'uncaught' | 'all';
+
+export type DomBreakpointType =
+  | 'subtree-modified'
+  | 'attribute-modified'
+  | 'node-removed';
+
+export interface EventBreakpointInfo {
+  eventName: string;
+  targetName?: string;
+}
+
+export interface DomBreakpointInfo {
+  id: string;
+  nodeId: number;
+  selector: string;
+  index: number;
+  type: DomBreakpointType;
 }
 
 export interface BreakpointInfo {
@@ -130,6 +152,10 @@ export class DebuggerContext {
   #urlToScripts = new Map<string, string[]>(); // url -> scriptId[]
   #breakpoints = new Map<string, BreakpointInfo>(); // breakpointId -> info
   #xhrBreakpoints = new Set<string>(); // tracked XHR breakpoint URL patterns
+  #eventBreakpoints = new Map<string, EventBreakpointInfo>();
+  #domBreakpoints = new Map<string, DomBreakpointInfo>();
+  #nextDomBreakpointId = createPositiveIdGenerator();
+  #pauseOnExceptions: PauseOnExceptionsState = 'none';
   #enabled = false;
   #pausedState: PausedState = {isPaused: false, callFrames: []};
   #pendingPauseWaiters = new Set<(reason?: Error) => void>();
@@ -222,9 +248,12 @@ export class DebuggerContext {
 
     this.#scripts.clear();
     this.#urlToScripts.clear();
+    this.#domBreakpoints.clear();
     if (!options.preserveBreakpoints) {
       this.#breakpoints.clear();
       this.#xhrBreakpoints.clear();
+      this.#eventBreakpoints.clear();
+      this.#pauseOnExceptions = 'none';
     }
     this.#pausedState = {isPaused: false, callFrames: []};
     this.#enabled = false;
@@ -953,6 +982,8 @@ export class DebuggerContext {
   clearScripts(): void {
     this.#scripts.clear();
     this.#urlToScripts.clear();
+    // DOM nodeIds belong to the previous document and cannot survive navigation.
+    this.#domBreakpoints.clear();
   }
 
   /**
@@ -1063,6 +1094,178 @@ export class DebuggerContext {
         // Skip breakpoints that fail to restore
       }
     }
+  }
+
+  // ==================== Exception, Event & DOM Breakpoints ====================
+
+  async setPauseOnExceptions(state: PauseOnExceptionsState): Promise<void> {
+    if (!this.#client) {
+      throw new Error('Debugger not enabled');
+    }
+    await this.#client.send('Debugger.setPauseOnExceptions', {state});
+    this.#pauseOnExceptions = state;
+  }
+
+  getPauseOnExceptions(): PauseOnExceptionsState {
+    return this.#pauseOnExceptions;
+  }
+
+  async restorePauseOnExceptions(): Promise<void> {
+    if (!this.#client || this.#pauseOnExceptions === 'none') {
+      return;
+    }
+    try {
+      await this.#client.send('Debugger.setPauseOnExceptions', {
+        state: this.#pauseOnExceptions,
+      });
+    } catch {
+      // Best-effort restore across navigation/reinit.
+    }
+  }
+
+  #eventBreakpointKey(eventName: string, targetName?: string): string {
+    return `${eventName}\u0000${targetName ?? ''}`;
+  }
+
+  async setEventListenerBreakpoint(
+    eventName: string,
+    targetName?: string,
+  ): Promise<EventBreakpointInfo> {
+    if (!this.#client) {
+      throw new Error('Debugger not enabled');
+    }
+    const params: Protocol.DOMDebugger.SetEventListenerBreakpointRequest = {
+      eventName,
+      ...(targetName ? {targetName} : {}),
+    };
+    await this.#client.send('DOMDebugger.setEventListenerBreakpoint', params);
+    const info: EventBreakpointInfo = targetName
+      ? {eventName, targetName}
+      : {eventName};
+    this.#eventBreakpoints.set(
+      this.#eventBreakpointKey(eventName, targetName),
+      info,
+    );
+    return info;
+  }
+
+  async removeEventListenerBreakpoint(
+    eventName: string,
+    targetName?: string,
+  ): Promise<void> {
+    if (!this.#client) {
+      throw new Error('Debugger not enabled');
+    }
+    const params: Protocol.DOMDebugger.RemoveEventListenerBreakpointRequest = {
+      eventName,
+      ...(targetName ? {targetName} : {}),
+    };
+    await this.#client.send(
+      'DOMDebugger.removeEventListenerBreakpoint',
+      params,
+    );
+    this.#eventBreakpoints.delete(
+      this.#eventBreakpointKey(eventName, targetName),
+    );
+  }
+
+  getEventListenerBreakpoints(): EventBreakpointInfo[] {
+    return Array.from(this.#eventBreakpoints.values());
+  }
+
+  async restoreEventListenerBreakpoints(): Promise<void> {
+    if (!this.#client) {
+      return;
+    }
+    for (const bp of this.#eventBreakpoints.values()) {
+      try {
+        await this.#client.send('DOMDebugger.setEventListenerBreakpoint', {
+          eventName: bp.eventName,
+          ...(bp.targetName ? {targetName: bp.targetName} : {}),
+        });
+      } catch {
+        // Skip breakpoints that fail to restore.
+      }
+    }
+  }
+
+  async setDOMBreakpoint(
+    selector: string,
+    type: DomBreakpointType,
+    explicitIndex?: number,
+  ): Promise<{breakpoint: DomBreakpointInfo; matchedCount: number}> {
+    if (!this.#client) {
+      throw new Error('Debugger not enabled');
+    }
+
+    await this.#client.send('DOM.enable');
+    const doc = (await this.#client.send('DOM.getDocument', {
+      depth: 0,
+    })) as {root: {nodeId: number}};
+    const queried = (await this.#client.send('DOM.querySelectorAll', {
+      nodeId: doc.root.nodeId,
+      selector,
+    })) as {nodeIds: number[]};
+
+    const count = queried.nodeIds.length;
+    if (count === 0) {
+      throw new ToolError(
+        'NOT_FOUND',
+        `No element matches selector: ${selector}`,
+      );
+    }
+    if (explicitIndex === undefined && count !== 1) {
+      throw new ToolError(
+        'CONFLICT',
+        `Selector matched ${count} elements. Pass index explicitly to choose one.`,
+      );
+    }
+    const index = explicitIndex ?? 0;
+    if (index >= count) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        `index ${index} is out of range for ${count} matched elements.`,
+      );
+    }
+
+    const nodeId = queried.nodeIds[index]!;
+    await this.#client.send('DOMDebugger.setDOMBreakpoint', {nodeId, type});
+
+    // Deduplicate identical (nodeId, type) entries if re-registered.
+    for (const existing of this.#domBreakpoints.values()) {
+      if (existing.nodeId === nodeId && existing.type === type) {
+        return {breakpoint: existing, matchedCount: count};
+      }
+    }
+
+    const id = `dom-${this.#nextDomBreakpointId()}`;
+    const breakpoint: DomBreakpointInfo = {id, nodeId, selector, index, type};
+    this.#domBreakpoints.set(id, breakpoint);
+    return {breakpoint, matchedCount: count};
+  }
+
+  async removeDOMBreakpoint(id: string): Promise<DomBreakpointInfo> {
+    if (!this.#client) {
+      throw new Error('Debugger not enabled');
+    }
+    const entry = this.#domBreakpoints.get(id);
+    if (!entry) {
+      throw new ToolError('NOT_FOUND', `DOM breakpoint "${id}" was not found.`);
+    }
+    try {
+      await this.#client.send('DOMDebugger.removeDOMBreakpoint', {
+        nodeId: entry.nodeId,
+        type: entry.type,
+      });
+    } catch {
+      // Node may already have been detached or document navigated.
+    }
+    this.#domBreakpoints.delete(id);
+    return entry;
+  }
+
+  getDOMBreakpoints(): DomBreakpointInfo[] {
+    return Array.from(this.#domBreakpoints.values());
   }
 
   // ==================== Breakpoint Management ====================
@@ -1222,13 +1425,18 @@ export class DebuggerContext {
   }
 
   /**
-   * Remove all breakpoints (code breakpoints + XHR breakpoints).
+   * Remove all breakpoints (code, XHR, event listener, DOM) and reset pauseOnExceptions.
    */
   async removeAllBreakpoints(): Promise<{
     removedCode: number;
     removedXHR: number;
+    removedEvent: number;
+    removedDOM: number;
+    resetExceptions: boolean;
     failedCode: string[];
     failedXHR: string[];
+    failedEvent: string[];
+    failedDOM: string[];
   }> {
     if (!this.#client) {
       throw new Error('Debugger not enabled');
@@ -1257,7 +1465,54 @@ export class DebuggerContext {
         failedXHR.push(url);
       }
     }
-    return {removedCode, removedXHR, failedCode, failedXHR};
+
+    const eventBps = Array.from(this.#eventBreakpoints.values());
+    let removedEvent = 0;
+    const failedEvent: string[] = [];
+    for (const bp of eventBps) {
+      try {
+        await this.removeEventListenerBreakpoint(bp.eventName, bp.targetName);
+        removedEvent++;
+      } catch {
+        failedEvent.push(
+          bp.targetName ? `${bp.eventName}@${bp.targetName}` : bp.eventName,
+        );
+      }
+    }
+
+    const domIds = Array.from(this.#domBreakpoints.keys());
+    let removedDOM = 0;
+    const failedDOM: string[] = [];
+    for (const id of domIds) {
+      try {
+        await this.removeDOMBreakpoint(id);
+        removedDOM++;
+      } catch {
+        failedDOM.push(id);
+      }
+    }
+
+    let resetExceptions = false;
+    if (this.#pauseOnExceptions !== 'none') {
+      try {
+        await this.setPauseOnExceptions('none');
+        resetExceptions = true;
+      } catch {
+        // Best-effort reset.
+      }
+    }
+
+    return {
+      removedCode,
+      removedXHR,
+      removedEvent,
+      removedDOM,
+      resetExceptions,
+      failedCode,
+      failedXHR,
+      failedEvent,
+      failedDOM,
+    };
   }
 
   /**

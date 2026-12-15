@@ -5,10 +5,13 @@
  */
 
 export {
+  breakOnDom,
+  breakOnEvent,
   breakOnXhr,
   listBreakpoints,
   removeBreakpoint,
   setBreakpoint,
+  setPauseOnExceptions,
 } from './breakpoints.js';
 export {
   getPausedInfo,

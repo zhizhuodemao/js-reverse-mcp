@@ -143,7 +143,7 @@ Other navigation-level safeguards (both modes):
 
 When to enable `--cloak`: only for sites that block you on fingerprint despite all of the above. See [docs/cloak.en.md](docs/cloak.en.md) for the full guide and tradeoffs.
 
-## Tools (34)
+## Tools (39)
 
 ### Page & Navigation
 
@@ -171,18 +171,21 @@ When to enable `--cloak`: only for sites that block you on fingerprint despite a
 
 ### Breakpoints, Init Scripts & Execution Control
 
-| Tool                 | Description                                                                          |
-| -------------------- | ------------------------------------------------------------------------------------ |
-| `set_breakpoint`     | Set a breakpoint by URL coords, `scriptId` coords (inline/eval), or text             |
-| `break_on_xhr`       | Set an XHR/Fetch breakpoint by URL substring                                         |
-| `remove_breakpoint`  | Remove one code breakpoint, one XHR breakpoint, or all breakpoints                   |
-| `list_breakpoints`   | List active code and XHR/Fetch breakpoints (read-only)                               |
-| `add_init_script`    | Register a main-world pre-load script for future navigations of the selected page    |
-| `list_init_scripts`  | List active pre-load init scripts on the selected page (read-only)                   |
-| `remove_init_script` | Remove one init script by ID or all on the selected page                             |
-| `get_paused_info`    | Read pause state (`paused: false` while running), call stack, and scopes (read-only) |
-| `pause_or_resume`    | Explicitly pause or resume execution                                                 |
-| `step`               | Step `over`, `into`, or `out` and return frame location, args, and snippet           |
+| Tool                      | Description                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| `set_breakpoint`          | Set a breakpoint by URL coords, `scriptId` coords (inline/eval), or text                   |
+| `break_on_xhr`            | Set an XHR/Fetch breakpoint by URL substring                                               |
+| `break_on_event`          | Set an event listener breakpoint by event name (e.g. `click`, `submit`, `message`)         |
+| `break_on_dom`            | Set a DOM mutation breakpoint (`subtree-modified` / `attribute-modified` / `node-removed`) |
+| `set_pause_on_exceptions` | Configure V8 exception pausing (`none` / `uncaught` / `all`)                               |
+| `remove_breakpoint`       | Remove one code/XHR/event/DOM breakpoint or clear all breakpoints                          |
+| `list_breakpoints`        | List active code/XHR/event/DOM breakpoints and exception pause state (read-only)           |
+| `add_init_script`         | Register a main-world pre-load script for future navigations of the selected page          |
+| `list_init_scripts`       | List active pre-load init scripts on the selected page (read-only)                         |
+| `remove_init_script`      | Remove one init script by ID or all on the selected page                                   |
+| `get_paused_info`         | Read pause state (`paused: false` while running), call stack, and scopes (read-only)       |
+| `pause_or_resume`         | Explicitly pause or resume execution                                                       |
+| `step`                    | Step `over`, `into`, or `out` and return frame location, args, and snippet                 |
 
 ### Network & WebSocket
 
@@ -192,6 +195,7 @@ When to enable `--cloak`: only for sites that block you on fingerprint despite a
 | `get_network_request`        | Read bounded inline details for one `reqid` (read-only)                                 |
 | `save_network_request`       | Export exact unredacted headers/body/query data for one `reqid` to a local file         |
 | `clear_network_requests`     | Clear the selected page's in-memory request queue, body cache, and initiator map        |
+| `set_blocked_urls`           | Replace the CDP blocked URL wildcard pattern list on the selected page (`[]` clears)    |
 | `get_request_initiator`      | Get the JavaScript call stack that initiated one `reqid` (read-only)                    |
 | `list_websocket_connections` | List captured WebSocket connections for the selected page (read-only)                   |
 | `get_websocket_messages`     | Read retained frames, single-frame detail, or pattern groups for one `wsid` (read-only) |
@@ -202,6 +206,7 @@ When to enable `--cloak`: only for sites that block you on fingerprint despite a
 | ----------------- | ------------------------------------------------------------------------------------------------------- |
 | `list_cookies`    | List effective cookies for the selected page's HTTP(S) frames including `HttpOnly`/`Secure` (read-only) |
 | `clear_site_data` | Clear current-site cookies, origin storage, and sessionStorage; optionally clear the global HTTP cache  |
+| `emulate_device`  | Browser-level mobile/device emulation (viewport, DPR, touch, HTTP UA, locale, timezone; `reset=true`)   |
 
 ### Runtime Evaluation
 
@@ -337,7 +342,7 @@ See [docs/cloak.en.md](docs/cloak.en.md) for when `--cloak` is the right call (a
 
 ## Agent routing evaluation (maintainers)
 
-`npm run eval:routing:validate` checks the actual MCP `tools/list`, server instructions, and the 37 tool-selection contracts in `evals/tool-routing.json` entirely offline. It is part of presubmit and never calls a model endpoint.
+`npm run eval:routing:validate` checks the actual MCP `tools/list`, server instructions, and the 42 tool-selection contracts in `evals/tool-routing.json` entirely offline. It is part of presubmit and never calls a model endpoint.
 
 The real-model evaluation is explicitly opt-in. It makes one request per case to an OpenAI-compatible Chat Completions endpoint and may incur cost:
 

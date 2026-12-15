@@ -250,6 +250,8 @@ test('navigate_page accepts a null same-document history response', async () => 
         isPaused: () => false,
         clearScripts: () => undefined,
         restoreXHRBreakpoints: async () => undefined,
+        restoreEventListenerBreakpoints: async () => undefined,
+        restorePauseOnExceptions: async () => undefined,
       },
       reinitDebugger: async () => {
         reinitCalls++;

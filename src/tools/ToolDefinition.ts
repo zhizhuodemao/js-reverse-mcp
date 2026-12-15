@@ -108,6 +108,32 @@ export interface InitScriptEntry {
   createdAt: number;
 }
 
+export interface DeviceEmulationOptions {
+  preset?: 'iphone' | 'android' | 'tablet';
+  width?: number;
+  height?: number;
+  deviceScaleFactor?: number;
+  mobile?: boolean;
+  hasTouch?: boolean;
+  userAgent?: string;
+  platform?: string;
+  locale?: string;
+  timezoneId?: string;
+}
+
+export interface DeviceEmulationState {
+  active: boolean;
+  preset?: 'iphone' | 'android' | 'tablet';
+  width?: number;
+  height?: number;
+  deviceScaleFactor?: number;
+  mobile?: boolean;
+  hasTouch?: boolean;
+  userAgent?: string;
+  locale?: string;
+  timezoneId?: string;
+}
+
 export interface Response {
   appendResponseLine(value: string): void;
   setStructuredContent(value: Record<string, unknown>): void;
@@ -134,6 +160,10 @@ export type Context = Readonly<{
   listInitScripts(): InitScriptEntry[];
   removeInitScript(id: string): Promise<void>;
   clearInitScripts(): Promise<{removedIds: string[]; failedIds: string[]}>;
+  setBlockedUrls(urls: string[]): Promise<string[]>;
+  getBlockedUrls(): string[];
+  emulateDevice(options: DeviceEmulationOptions): Promise<DeviceEmulationState>;
+  resetDeviceEmulation(): Promise<void>;
   reinitDebugger(): Promise<void>;
   saveTemporaryFile(
     data: Uint8Array<ArrayBufferLike>,

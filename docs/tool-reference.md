@@ -2,7 +2,7 @@
 
 # Chrome DevTools MCP Tool Reference
 
-**Total: 34 tools.**
+**Total: 39 tools.**
 
 Every tool declares an MCP output schema. Successful calls and errors raised by
 tool handlers or runtime operations return `structuredContent` with a stable
@@ -19,23 +19,27 @@ content is kept for human-readable compatibility.
   - [`new_page`](#new_page)
   - [`press_key`](#press_key)
   - [`select_page`](#select_page)
-- **[Browser state](#browser-state)** (2 tools)
+- **[Browser state](#browser-state)** (3 tools)
   - [`clear_site_data`](#clear_site_data)
+  - [`emulate_device`](#emulate_device)
   - [`list_cookies`](#list_cookies)
-- **[Network](#network)** (6 tools)
+- **[Network](#network)** (7 tools)
   - [`clear_network_requests`](#clear_network_requests)
   - [`get_network_request`](#get_network_request)
   - [`get_websocket_messages`](#get_websocket_messages)
   - [`list_network_requests`](#list_network_requests)
   - [`list_websocket_connections`](#list_websocket_connections)
   - [`save_network_request`](#save_network_request)
+  - [`set_blocked_urls`](#set_blocked_urls)
 - **[Debugging](#debugging)** (4 tools)
   - [`evaluate_script`](#evaluate_script)
   - [`list_frames`](#list_frames)
   - [`select_frame`](#select_frame)
   - [`take_screenshot`](#take_screenshot)
-- **[JS Reverse Engineering](#js-reverse-engineering)** (15 tools)
+- **[JS Reverse Engineering](#js-reverse-engineering)** (18 tools)
   - [`add_init_script`](#add_init_script)
+  - [`break_on_dom`](#break_on_dom)
+  - [`break_on_event`](#break_on_event)
   - [`break_on_xhr`](#break_on_xhr)
   - [`get_paused_info`](#get_paused_info)
   - [`get_request_initiator`](#get_request_initiator)
@@ -49,6 +53,7 @@ content is kept for human-readable compatibility.
   - [`save_script_source`](#save_script_source)
   - [`search_in_sources`](#search_in_sources)
   - [`set_breakpoint`](#set_breakpoint)
+  - [`set_pause_on_exceptions`](#set_pause_on_exceptions)
   - [`step`](#step)
 
 ## Navigation automation
@@ -152,6 +157,25 @@ content is kept for human-readable compatibility.
 
 ---
 
+### `emulate_device`
+
+**Description:** Applies browser-level CDP device/mobile emulation (viewport metrics, DPR, touch, HTTP User-Agent, optional locale/timezone) to the selected page without JS injection or Debugger activation, or clears all overrides with reset=true. reset=true is mutually exclusive with all override parameters. Takes effect for subsequent requests/reloads.
+
+**Parameters:**
+
+- **deviceScaleFactor** (number) _(optional)_: Device pixel ratio (default: 2 when width+height are set without preset). Requires width+height or preset.
+- **hasTouch** (boolean) _(optional)_: Enable or disable touch emulation.
+- **height** (integer) _(optional)_: Viewport height in CSS pixels. Must be paired with width.
+- **locale** (string) _(optional)_: Optional BCP-47 locale override (e.g. "zh-CN", "en-US").
+- **mobile** (boolean) _(optional)_: Emulate mobile meta viewport semantics (default: true when width+height are set without preset). Requires width+height or preset.
+- **preset** (enum: "iphone", "android", "tablet") _(optional)_: Built-in mobile profile ("iphone", "android", or "tablet"). Individual parameters below override fields from the preset.
+- **reset** (boolean) _(optional)_: Set true to clear all device, touch, UA, locale, and timezone overrides on the selected page. Mutually exclusive with all other parameters.
+- **timezoneId** (string) _(optional)_: Optional IANA timezone override (e.g. "Asia/Shanghai", "UTC").
+- **userAgent** (string) _(optional)_: HTTP User-Agent and navigator.userAgent override applied at the CDP Emulation layer.
+- **width** (integer) _(optional)_: Viewport width in CSS pixels. Must be paired with height.
+
+---
+
 ### `list_cookies`
 
 **Description:** Lists effective browser cookies matching the selected page and its HTTP(S) frames, including HttpOnly, Secure, SameSite, expiry, and partitioned cookies not visible via document.cookie. Read-only. Requires an http(s) selected page.
@@ -243,6 +267,16 @@ content is kept for human-readable compatibility.
 
 ---
 
+### `set_blocked_urls`
+
+**Description:** Replaces the CDP Network.setBlockedURLs wildcard pattern list on the selected page (e.g. ["*anti-debug*", "*analytics*"]). Pass an empty array [] to clear all blocked URLs. Affects future requests on the selected page only.
+
+**Parameters:**
+
+- **urls** (array) **(required)**: Complete list of CDP URL wildcard patterns to block on the selected page. Replaces any prior list; pass [] to unblock all.
+
+---
+
 ## Debugging
 
 ### `evaluate_script`
@@ -308,6 +342,29 @@ content is kept for human-readable compatibility.
 
 ---
 
+### `break_on_dom`
+
+**Description:** Sets a CDP DOMDebugger mutation breakpoint on a single element matching selector in the current debugger document ("subtree-modified", "attribute-modified", or "node-removed"). Fails with CONFLICT on multiple matches unless index is explicit. Bound to the current DOM node and invalidated on navigation (restorable=false).
+
+**Parameters:**
+
+- **index** (integer) _(optional)_: Zero-based match index. Required when selector matches more than one element.
+- **selector** (string) **(required)**: CSS selector in the current debugger document.
+- **type** (enum: "subtree-modified", "attribute-modified", "node-removed") **(required)**: DOM mutation type: "subtree-modified", "attribute-modified", or "node-removed".
+
+---
+
+### `break_on_event`
+
+**Description:** Sets a CDP DOMDebugger event listener breakpoint matching future DOM/Web API events (e.g. "click", "submit", "keydown", "message"). Not retroactive; restored across navigation when possible.
+
+**Parameters:**
+
+- **eventName** (string) **(required)**: Exact DOM/Web API event name (e.g. "click", "submit", "keydown", "input", "message").
+- **targetName** (string) _(optional)_: Optional EventTarget interface name filter (e.g. "WebSocket", "XMLHttpRequest", "Window", "\*").
+
+---
+
 ### `break_on_xhr`
 
 **Description:** Sets a CDP DOMDebugger XHR/Fetch breakpoint matching future requests whose URL contains the case-sensitive substring url (empty string matches all XHR/Fetch). Not retroactive; restored across navigation when possible.
@@ -357,7 +414,7 @@ content is kept for human-readable compatibility.
 
 ### `list_breakpoints`
 
-**Description:** Lists active code and XHR/Fetch breakpoints managed by this MCP session (1-based line, 0-based column). Read-only. URL-backed and XHR breakpoints are restored across navigation when possible; scriptId-only breakpoints are not.
+**Description:** Lists active code, XHR/Fetch, event listener, and DOM breakpoints plus current pauseOnExceptions state managed by this MCP session (1-based line, 0-based column). Read-only. URL, XHR, event, and exception settings are restored across navigation when possible; scriptId-only and DOM breakpoints are not.
 
 **Parameters:**
 
@@ -401,12 +458,14 @@ content is kept for human-readable compatibility.
 
 ### `remove_breakpoint`
 
-**Description:** Removes one code breakpoint (action="remove_code" + breakpointId), one XHR breakpoint (action="remove_xhr" + url), or all MCP-managed breakpoints (action="remove_all"). Does not resume paused execution.
+**Description:** Removes one code breakpoint (action="remove_code" + breakpointId), one XHR breakpoint (action="remove_xhr" + url), one event listener breakpoint (action="remove_event" + eventName [+ targetName]), one DOM breakpoint (action="remove_dom" + breakpointId), or all MCP-managed breakpoints and exception pause state (action="remove_all"). Does not resume paused execution.
 
 **Parameters:**
 
-- **action** (enum: "remove_code", "remove_xhr", "remove_all") **(required)**: Required removal mode: remove_code needs breakpointId, remove_xhr needs url, and remove_all removes both kinds.
-- **breakpointId** (string) _(optional)_: Breakpoint ID from [`set_breakpoint`](#set_breakpoint) or [`list_breakpoints`](#list_breakpoints). Valid only with action="remove_code"; IDs may change after a debugger session rebuild.
+- **action** (enum: "remove_code", "remove_xhr", "remove_event", "remove_dom", "remove_all") **(required)**: Removal mode: remove_code (breakpointId), remove_xhr (url), remove_event (eventName + optional targetName), remove_dom (breakpointId), or remove_all.
+- **breakpointId** (string) _(optional)_: Code or DOM breakpoint ID from [`set_breakpoint`](#set_breakpoint), [`break_on_dom`](#break_on_dom), or [`list_breakpoints`](#list_breakpoints). Valid only with action="remove_code" or action="remove_dom".
+- **eventName** (string) _(optional)_: Exact event name passed to [`break_on_event`](#break_on_event). Valid only with action="remove_event".
+- **targetName** (string) _(optional)_: Optional EventTarget interface name passed to [`break_on_event`](#break_on_event). Valid only with action="remove_event".
 - **url** (string) _(optional)_: Exact URL substring pattern passed to [`break_on_xhr`](#break_on_xhr) (may be empty string if set with ""). Valid only with action="remove_xhr".
 
 ---
@@ -466,6 +525,16 @@ content is kept for human-readable compatibility.
 - **text** (string) _(optional)_: Exact case-sensitive source text to locate and break on. Mutually exclusive with url, scriptId, lineNumber, and columnNumber.
 - **url** (string) _(optional)_: Exact script URL for a restorable URL-backed breakpoint. Requires lineNumber. Mutually exclusive with scriptId, text, urlFilter, and occurrence.
 - **urlFilter** (string) _(optional)_: Case-insensitive URL substring limiting candidate scripts in text mode. Invalid unless text is provided.
+
+---
+
+### `set_pause_on_exceptions`
+
+**Description:** Configures V8 Debugger.setPauseOnExceptions on the selected debugger context: "none" (disabled), "uncaught" (uncaught exceptions only), or "all" (both caught and uncaught). Restored across navigation when possible.
+
+**Parameters:**
+
+- **state** (enum: "none", "uncaught", "all") **(required)**: Exception pause mode: "none", "uncaught", or "all" (includes caught exceptions).
 
 ---
 

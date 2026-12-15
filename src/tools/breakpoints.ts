@@ -17,14 +17,31 @@ import {
   paginationSchema,
 } from './ToolDefinition.js';
 
+const REMOVE_ACTIONS = [
+  'remove_code',
+  'remove_xhr',
+  'remove_event',
+  'remove_dom',
+  'remove_all',
+] as const;
+
+const DOM_BREAKPOINT_TYPES = [
+  'subtree-modified',
+  'attribute-modified',
+  'node-removed',
+] as const;
+
+const EXCEPTION_PAUSE_STATES = ['none', 'uncaught', 'all'] as const;
+
 /**
- * Remove breakpoint(s). Supports removing a single code breakpoint by ID,
- * a single XHR breakpoint by URL, or all breakpoints at once.
+ * Remove breakpoint(s). Supports removing a single code/DOM breakpoint by ID,
+ * a single XHR breakpoint by URL, a single event breakpoint by eventName,
+ * or all breakpoints (plus resetting pause-on-exceptions) at once.
  */
 export const removeBreakpoint = defineTool({
   name: 'remove_breakpoint',
   description:
-    'Removes one code breakpoint (action="remove_code" + breakpointId), one XHR breakpoint (action="remove_xhr" + url), or all MCP-managed breakpoints (action="remove_all"). Does not resume paused execution.',
+    'Removes one code breakpoint (action="remove_code" + breakpointId), one XHR breakpoint (action="remove_xhr" + url), one event listener breakpoint (action="remove_event" + eventName [+ targetName]), one DOM breakpoint (action="remove_dom" + breakpointId), or all MCP-managed breakpoints and exception pause state (action="remove_all"). Does not resume paused execution.',
   annotations: {
     title: 'Remove Breakpoint',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -34,20 +51,20 @@ export const removeBreakpoint = defineTool({
   },
   capabilities: ['debugger'],
   outputSchema: createToolOutputSchema({
-    action: zod.enum(['remove_code', 'remove_xhr', 'remove_all']),
+    action: zod.enum(REMOVE_ACTIONS),
     removed: zod.record(zod.string(), zod.unknown()),
   }),
   schema: {
     action: zod
-      .enum(['remove_code', 'remove_xhr', 'remove_all'])
+      .enum(REMOVE_ACTIONS)
       .describe(
-        'Required removal mode: remove_code needs breakpointId, remove_xhr needs url, and remove_all removes both kinds.',
+        'Removal mode: remove_code (breakpointId), remove_xhr (url), remove_event (eventName + optional targetName), remove_dom (breakpointId), or remove_all.',
       ),
     breakpointId: zod
       .string()
       .optional()
       .describe(
-        'Breakpoint ID from set_breakpoint or list_breakpoints. Valid only with action="remove_code"; IDs may change after a debugger session rebuild.',
+        'Code or DOM breakpoint ID from set_breakpoint, break_on_dom, or list_breakpoints. Valid only with action="remove_code" or action="remove_dom".',
       ),
     url: zod
       .string()
@@ -55,13 +72,29 @@ export const removeBreakpoint = defineTool({
       .describe(
         'Exact URL substring pattern passed to break_on_xhr (may be empty string if set with ""). Valid only with action="remove_xhr".',
       ),
+    eventName: zod
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe(
+        'Exact event name passed to break_on_event. Valid only with action="remove_event".',
+      ),
+    targetName: zod
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe(
+        'Optional EventTarget interface name passed to break_on_event. Valid only with action="remove_event".',
+      ),
   },
   handler: async (request, response, context) => {
     const debugger_ = context.debuggerContext;
 
     requireDebuggerEnabled(debugger_);
 
-    const {action, breakpointId, url} = request.params;
+    const {action, breakpointId, url, eventName, targetName} = request.params;
 
     try {
       if (action === 'remove_code') {
@@ -71,13 +104,16 @@ export const removeBreakpoint = defineTool({
             'action=remove_code requires breakpointId.',
           );
         }
-        if (url !== undefined) {
+        if (
+          url !== undefined ||
+          eventName !== undefined ||
+          targetName !== undefined
+        ) {
           throw new ToolError(
             'INVALID_ARGUMENT',
-            'url is not valid with action=remove_code.',
+            'url, eventName, and targetName are not valid with action=remove_code.',
           );
         }
-        // Remove a single code breakpoint by ID
         await debugger_.removeBreakpoint(breakpointId);
         response.appendResponseLine(`Breakpoint ${breakpointId} removed.`);
         response.setStructuredContent({
@@ -91,48 +127,128 @@ export const removeBreakpoint = defineTool({
             'action=remove_xhr requires url.',
           );
         }
-        if (breakpointId !== undefined) {
+        if (
+          breakpointId !== undefined ||
+          eventName !== undefined ||
+          targetName !== undefined
+        ) {
           throw new ToolError(
             'INVALID_ARGUMENT',
-            'breakpointId is not valid with action=remove_xhr.',
+            'breakpointId, eventName, and targetName are not valid with action=remove_xhr.',
           );
         }
-        // Remove a single XHR breakpoint by URL
         await debugger_.removeXHRBreakpoint(url);
         response.appendResponseLine(`XHR breakpoint for "${url}" removed.`);
         response.setStructuredContent({
           action,
           removed: {kind: 'xhr', url},
         });
-      } else {
+      } else if (action === 'remove_event') {
+        if (!eventName) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            'action=remove_event requires eventName.',
+          );
+        }
         if (breakpointId !== undefined || url !== undefined) {
           throw new ToolError(
             'INVALID_ARGUMENT',
-            'action=remove_all does not accept breakpointId or url.',
+            'breakpointId and url are not valid with action=remove_event.',
           );
         }
-        // Remove all breakpoints (code + XHR)
+        await debugger_.removeEventListenerBreakpoint(eventName, targetName);
+        const label = targetName ? `${eventName} (${targetName})` : eventName;
+        response.appendResponseLine(`Event breakpoint "${label}" removed.`);
+        response.setStructuredContent({
+          action,
+          removed: {kind: 'event', eventName, targetName: targetName ?? null},
+        });
+      } else if (action === 'remove_dom') {
+        if (!breakpointId) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            'action=remove_dom requires breakpointId.',
+          );
+        }
+        if (
+          url !== undefined ||
+          eventName !== undefined ||
+          targetName !== undefined
+        ) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            'url, eventName, and targetName are not valid with action=remove_dom.',
+          );
+        }
+        const removed = await debugger_.removeDOMBreakpoint(breakpointId);
+        response.appendResponseLine(
+          `DOM breakpoint ${removed.id} (${removed.type} on ${removed.selector}) removed.`,
+        );
+        response.setStructuredContent({
+          action,
+          removed: {
+            kind: 'dom',
+            breakpointId: removed.id,
+            selector: removed.selector,
+            type: removed.type,
+          },
+        });
+      } else {
+        if (
+          breakpointId !== undefined ||
+          url !== undefined ||
+          eventName !== undefined ||
+          targetName !== undefined
+        ) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            'action=remove_all does not accept breakpointId, url, eventName, or targetName.',
+          );
+        }
         const codeCount = debugger_.getBreakpoints().length;
         const xhrCount = debugger_.getXHRBreakpoints().length;
-        if (codeCount === 0 && xhrCount === 0) {
+        const eventCount = debugger_.getEventListenerBreakpoints().length;
+        const domCount = debugger_.getDOMBreakpoints().length;
+        const exceptionState = debugger_.getPauseOnExceptions();
+        if (
+          codeCount === 0 &&
+          xhrCount === 0 &&
+          eventCount === 0 &&
+          domCount === 0 &&
+          exceptionState === 'none'
+        ) {
           response.appendResponseLine('No active breakpoints to remove.');
           response.setStructuredContent({
             action,
-            removed: {codeCount: 0, xhrCount: 0},
+            removed: {
+              codeCount: 0,
+              xhrCount: 0,
+              eventCount: 0,
+              domCount: 0,
+              resetExceptions: false,
+            },
           });
           return;
         }
         const result = await debugger_.removeAllBreakpoints();
-        if (result.failedCode.length || result.failedXHR.length) {
+        if (
+          result.failedCode.length ||
+          result.failedXHR.length ||
+          result.failedEvent.length ||
+          result.failedDOM.length
+        ) {
           throw new ToolError(
             'CDP_ERROR',
-            `Breakpoint removal was partial: removed ${result.removedCode} code and ${result.removedXHR} XHR; failed ${result.failedCode.length} code and ${result.failedXHR.length} XHR. List breakpoints to inspect what remains.`,
+            `Breakpoint removal was partial: failed ${result.failedCode.length} code, ${result.failedXHR.length} XHR, ${result.failedEvent.length} event, ${result.failedDOM.length} DOM.`,
             {retryable: true},
           );
         }
         const parts: string[] = [];
         if (result.removedCode > 0) parts.push(`${result.removedCode} code`);
         if (result.removedXHR > 0) parts.push(`${result.removedXHR} XHR`);
+        if (result.removedEvent > 0) parts.push(`${result.removedEvent} event`);
+        if (result.removedDOM > 0) parts.push(`${result.removedDOM} DOM`);
+        if (result.resetExceptions) parts.push('pauseOnExceptions reset');
         response.appendResponseLine(
           `Removed ${parts.join(' + ')} breakpoint(s).`,
         );
@@ -141,6 +257,9 @@ export const removeBreakpoint = defineTool({
           removed: {
             codeCount: result.removedCode,
             xhrCount: result.removedXHR,
+            eventCount: result.removedEvent,
+            domCount: result.removedDOM,
+            resetExceptions: result.resetExceptions,
           },
         });
       }
@@ -160,7 +279,7 @@ export const removeBreakpoint = defineTool({
 export const listBreakpoints = defineTool({
   name: 'list_breakpoints',
   description:
-    'Lists active code and XHR/Fetch breakpoints managed by this MCP session (1-based line, 0-based column). Read-only. URL-backed and XHR breakpoints are restored across navigation when possible; scriptId-only breakpoints are not.',
+    'Lists active code, XHR/Fetch, event listener, and DOM breakpoints plus current pauseOnExceptions state managed by this MCP session (1-based line, 0-based column). Read-only. URL, XHR, event, and exception settings are restored across navigation when possible; scriptId-only and DOM breakpoints are not.',
   annotations: {
     title: 'List Breakpoints',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -168,8 +287,9 @@ export const listBreakpoints = defineTool({
   },
   capabilities: ['debugger'],
   outputSchema: createToolOutputSchema({
-    breakpoints: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
-    pagination: PAGINATION_OUTPUT_SCHEMA.optional(),
+    pauseOnExceptions: zod.enum(EXCEPTION_PAUSE_STATES),
+    breakpoints: zod.array(zod.record(zod.string(), zod.unknown())),
+    pagination: PAGINATION_OUTPUT_SCHEMA,
   }),
   schema: paginationSchema,
   handler: async (request, response, context) => {
@@ -179,12 +299,17 @@ export const listBreakpoints = defineTool({
 
     const breakpoints = debugger_.getBreakpoints();
     const xhrBreakpoints = debugger_.getXHRBreakpoints();
+    const eventBreakpoints = debugger_.getEventListenerBreakpoints();
+    const domBreakpoints = debugger_.getDOMBreakpoints();
+    const pauseOnExceptions = debugger_.getPauseOnExceptions();
     const entries = [
       ...breakpoints.map(breakpoint => ({
         kind: 'code' as const,
         breakpoint,
       })),
       ...xhrBreakpoints.map(url => ({kind: 'xhr' as const, url})),
+      ...eventBreakpoints.map(event => ({kind: 'event' as const, event})),
+      ...domBreakpoints.map(dom => ({kind: 'dom' as const, dom})),
     ];
 
     const paginated = paginateOrThrow(entries, {
@@ -193,14 +318,20 @@ export const listBreakpoints = defineTool({
     });
     const pagination = paginated.meta;
 
-    if (breakpoints.length === 0 && xhrBreakpoints.length === 0) {
+    response.appendResponseLine(`Pause on exceptions: ${pauseOnExceptions}`);
+
+    if (entries.length === 0) {
       response.appendResponseLine('No active breakpoints.');
-      response.setStructuredContent({breakpoints: [], pagination});
+      response.setStructuredContent({
+        pauseOnExceptions,
+        breakpoints: [],
+        pagination,
+      });
       return;
     }
 
     response.appendResponseLine(
-      `Active breakpoints (${breakpoints.length} code, ${xhrBreakpoints.length} XHR/Fetch):\n`,
+      `Active breakpoints (${breakpoints.length} code, ${xhrBreakpoints.length} XHR/Fetch, ${eventBreakpoints.length} event, ${domBreakpoints.length} DOM):\n`,
     );
 
     response.appendResponseLine(
@@ -227,8 +358,19 @@ export const listBreakpoints = defineTool({
           response.appendResponseLine(`  Locations: ${bp.locations.length}`);
         }
         response.appendResponseLine('');
-      } else {
+      } else if (entry.kind === 'xhr') {
         response.appendResponseLine(`- XHR URL contains: ${entry.url}`);
+      } else if (entry.kind === 'event') {
+        const target = entry.event.targetName
+          ? ` (target: ${entry.event.targetName})`
+          : '';
+        response.appendResponseLine(
+          `- Event listener: ${entry.event.eventName}${target}`,
+        );
+      } else {
+        response.appendResponseLine(
+          `- DOM ID: ${entry.dom.id} (${entry.dom.type} on ${entry.dom.selector}[${entry.dom.index}], not restorable)`,
+        );
       }
     }
     if (pagination.hasNextPage) {
@@ -237,20 +379,40 @@ export const listBreakpoints = defineTool({
       );
     }
     response.setStructuredContent({
-      breakpoints: paginated.items.map(entry =>
-        entry.kind === 'code'
-          ? {
-              kind: 'code',
-              breakpointId: entry.breakpoint.breakpointId,
-              url: entry.breakpoint.url || null,
-              scriptId: entry.breakpoint.scriptId ?? null,
-              lineNumber: entry.breakpoint.lineNumber + 1,
-              columnNumber: entry.breakpoint.columnNumber,
-              condition: entry.breakpoint.condition ?? null,
-              restorable: Boolean(entry.breakpoint.url),
-            }
-          : {kind: 'xhr', url: entry.url},
-      ),
+      pauseOnExceptions,
+      breakpoints: paginated.items.map(entry => {
+        if (entry.kind === 'code') {
+          return {
+            kind: 'code',
+            breakpointId: entry.breakpoint.breakpointId,
+            url: entry.breakpoint.url || null,
+            scriptId: entry.breakpoint.scriptId ?? null,
+            lineNumber: entry.breakpoint.lineNumber + 1,
+            columnNumber: entry.breakpoint.columnNumber,
+            condition: entry.breakpoint.condition ?? null,
+            restorable: Boolean(entry.breakpoint.url),
+          };
+        }
+        if (entry.kind === 'xhr') {
+          return {kind: 'xhr', url: entry.url, restorable: true};
+        }
+        if (entry.kind === 'event') {
+          return {
+            kind: 'event',
+            eventName: entry.event.eventName,
+            targetName: entry.event.targetName ?? null,
+            restorable: true,
+          };
+        }
+        return {
+          kind: 'dom',
+          breakpointId: entry.dom.id,
+          selector: entry.dom.selector,
+          index: entry.dom.index,
+          type: entry.dom.type,
+          restorable: false,
+        };
+      }),
       pagination,
     });
   },
@@ -603,6 +765,184 @@ export const breakOnXhr = defineTool({
       response.setStructuredContent({kind: 'xhr', urlPattern: url});
     } catch (error) {
       throwToolFailure('CDP_ERROR', 'Failed to set XHR breakpoint', error);
+    }
+  },
+});
+
+/**
+ * Configure pause-on-exceptions mode in the debugger.
+ */
+export const setPauseOnExceptions = defineTool({
+  name: 'set_pause_on_exceptions',
+  description:
+    'Configures V8 Debugger.setPauseOnExceptions on the selected debugger context: "none" (disabled), "uncaught" (uncaught exceptions only), or "all" (both caught and uncaught). Restored across navigation when possible.',
+  annotations: {
+    title: 'Set Pause on Exceptions',
+    category: ToolCategory.REVERSE_ENGINEERING,
+    readOnlyHint: false,
+    idempotentHint: true,
+  },
+  capabilities: ['debugger'],
+  outputSchema: createToolOutputSchema({
+    state: zod.enum(EXCEPTION_PAUSE_STATES),
+  }),
+  schema: {
+    state: zod
+      .enum(EXCEPTION_PAUSE_STATES)
+      .describe(
+        'Exception pause mode: "none", "uncaught", or "all" (includes caught exceptions).',
+      ),
+  },
+  handler: async (request, response, context) => {
+    const debugger_ = context.debuggerContext;
+    requireDebuggerEnabled(debugger_);
+
+    try {
+      await debugger_.setPauseOnExceptions(request.params.state);
+      response.appendResponseLine(
+        `Pause on exceptions set to "${request.params.state}".`,
+      );
+      response.setStructuredContent({state: request.params.state});
+    } catch (error) {
+      throwToolFailure(
+        'CDP_ERROR',
+        'Failed to set pause-on-exceptions state',
+        error,
+      );
+    }
+  },
+});
+
+/**
+ * Set a DOM event listener breakpoint.
+ */
+export const breakOnEvent = defineTool({
+  name: 'break_on_event',
+  description:
+    'Sets a CDP DOMDebugger event listener breakpoint matching future DOM/Web API events (e.g. "click", "submit", "keydown", "message"). Not retroactive; restored across navigation when possible.',
+  annotations: {
+    title: 'Break on Event',
+    category: ToolCategory.REVERSE_ENGINEERING,
+    readOnlyHint: false,
+  },
+  capabilities: ['debugger'],
+  outputSchema: createToolOutputSchema({
+    kind: zod.literal('event'),
+    eventName: zod.string(),
+    targetName: zod.string().nullable(),
+    restorable: zod.literal(true),
+  }),
+  schema: {
+    eventName: zod
+      .string()
+      .trim()
+      .min(1)
+      .describe(
+        'Exact DOM/Web API event name (e.g. "click", "submit", "keydown", "input", "message").',
+      ),
+    targetName: zod
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe(
+        'Optional EventTarget interface name filter (e.g. "WebSocket", "XMLHttpRequest", "Window", "*").',
+      ),
+  },
+  handler: async (request, response, context) => {
+    const debugger_ = context.debuggerContext;
+    requireDebuggerEnabled(debugger_);
+
+    const {eventName, targetName} = request.params;
+    try {
+      await debugger_.setEventListenerBreakpoint(eventName, targetName);
+      const targetSuffix = targetName ? ` (target: ${targetName})` : '';
+      response.appendResponseLine(
+        `Event listener breakpoint set for "${eventName}"${targetSuffix}.`,
+      );
+      response.setStructuredContent({
+        kind: 'event',
+        eventName,
+        targetName: targetName ?? null,
+        restorable: true,
+      });
+    } catch (error) {
+      throwToolFailure(
+        'CDP_ERROR',
+        'Failed to set event listener breakpoint',
+        error,
+      );
+    }
+  },
+});
+
+/**
+ * Set a DOM mutation breakpoint on one verified element.
+ */
+export const breakOnDom = defineTool({
+  name: 'break_on_dom',
+  description:
+    'Sets a CDP DOMDebugger mutation breakpoint on a single element matching selector in the current debugger document ("subtree-modified", "attribute-modified", or "node-removed"). Fails with CONFLICT on multiple matches unless index is explicit. Bound to the current DOM node and invalidated on navigation (restorable=false).',
+  annotations: {
+    title: 'Break on DOM Mutation',
+    category: ToolCategory.REVERSE_ENGINEERING,
+    readOnlyHint: false,
+  },
+  capabilities: ['debugger'],
+  outputSchema: createToolOutputSchema({
+    kind: zod.literal('dom'),
+    breakpointId: zod.string(),
+    selector: zod.string(),
+    index: zod.number().int(),
+    matchedCount: zod.number().int(),
+    type: zod.enum(DOM_BREAKPOINT_TYPES),
+    restorable: zod.literal(false),
+  }),
+  schema: {
+    selector: zod
+      .string()
+      .trim()
+      .min(1)
+      .describe('CSS selector in the current debugger document.'),
+    type: zod
+      .enum(DOM_BREAKPOINT_TYPES)
+      .describe(
+        'DOM mutation type: "subtree-modified", "attribute-modified", or "node-removed".',
+      ),
+    index: zod
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Zero-based match index. Required when selector matches more than one element.',
+      ),
+  },
+  handler: async (request, response, context) => {
+    const debugger_ = context.debuggerContext;
+    requireDebuggerEnabled(debugger_);
+
+    const {selector, type, index} = request.params;
+    try {
+      const {breakpoint, matchedCount} = await debugger_.setDOMBreakpoint(
+        selector,
+        type,
+        index,
+      );
+      response.appendResponseLine(
+        `DOM breakpoint ${breakpoint.id} set (${type} on ${selector}[${breakpoint.index}]; does not survive navigation).`,
+      );
+      response.setStructuredContent({
+        kind: 'dom',
+        breakpointId: breakpoint.id,
+        selector: breakpoint.selector,
+        index: breakpoint.index,
+        matchedCount,
+        type: breakpoint.type,
+        restorable: false,
+      });
+    } catch (error) {
+      throwToolFailure('CDP_ERROR', 'Failed to set DOM breakpoint', error);
     }
   },
 });

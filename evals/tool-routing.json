@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "expectedToolCount": 34,
+  "expectedToolCount": 39,
   "cases": [
     {
       "id": "list-script-urls",
@@ -292,6 +292,44 @@
       "prompt": "Press Enter on the visible element matching input#search-box to submit the form.",
       "expectedTool": "press_key",
       "expectedArgs": {"selector": "input#search-box", "key": "Enter"}
+    },
+    {
+      "id": "emulate-mobile-iphone",
+      "category": "page_frame",
+      "prompt": "Emulate an iPhone mobile device (viewport, touch, and mobile User-Agent) on the selected page.",
+      "expectedTool": "emulate_device",
+      "expectedArgs": {"preset": "iphone"}
+    },
+    {
+      "id": "block-antidebug-urls",
+      "category": "cookie_network",
+      "prompt": "Block future requests matching *anti-debug* and *telemetry* on the selected page.",
+      "expectedTool": "set_blocked_urls",
+      "expectedArgs": {"urls": ["*anti-debug*", "*telemetry*"]}
+    },
+    {
+      "id": "pause-on-all-exceptions",
+      "category": "initiator_breakpoint",
+      "prompt": "Configure the debugger to pause on both caught and uncaught JavaScript exceptions.",
+      "expectedTool": "set_pause_on_exceptions",
+      "expectedArgs": {"state": "all"}
+    },
+    {
+      "id": "break-on-click-event",
+      "category": "initiator_breakpoint",
+      "prompt": "Set an event listener breakpoint for future click events.",
+      "expectedTool": "break_on_event",
+      "expectedArgs": {"eventName": "click"}
+    },
+    {
+      "id": "break-on-dom-attribute",
+      "category": "initiator_breakpoint",
+      "prompt": "Set a DOM attribute-modified breakpoint on the single element matching #token-field.",
+      "expectedTool": "break_on_dom",
+      "expectedArgs": {
+        "selector": "#token-field",
+        "type": "attribute-modified"
+      }
     }
   ]
 }
