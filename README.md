@@ -39,29 +39,22 @@ IPWO 住宅代理支持灵活的代理配置，开发者可以根据不同任务
 
 定位：Claude Code / Codex 模型 API 配置支持。
 
-## 功能特点
+## 设计思路与目标（AI-Native）
 
-- **AI-native 工具设计**：工具粒度、输出边界和错误提示都围绕 Agent 决策设计，避免把模型推向无效下一步
-- **可复盘工作流**：脚本源码、网络原始数据、二进制结果都能导出到本地文件，再作为后续分析输入
-- **断点上下文执行**：暂停时可直接在 call frame 中求值，检查作用域变量，单步执行并返回源码上下文
-- **脚本分析**：列出所有加载的 JS，搜索代码，获取/保存源码，自动格式化大型压缩脚本
-- **网络与 WebSocket 分析**：请求调用栈、XHR 断点、Set-Cookie 识别、原始 body/header 导出、WebSocket 消息分组
-- **浏览器状态重放**：清理当前站点 cookies / cache / storage / sessionStorage，配合 reload 复现 cookie 和风控流程
-- **默认有头 + 持久化登录态**：看得到浏览器，cookies / localStorage 跨会话保留
-- **专用 Patchright 内核**：默认依赖本项目独立维护的 Patchright fork，持续修复上游已知的共享实现特征
-- **可选反检测层**：专用 Patchright 协议层 stealth 默认启用；强反爬站点可加 `--cloak` 使用 CloakBrowser 二进制
+> **最高设计原则**：每一个工具、每一个参数、每一个返回字段，都必须能够解释它**帮 AI 作出了什么判断**、**避免了什么错误**，或**减少了哪一次不必要的调用**。
+
+本项目不是把 Chrome DevTools API 原样搬给模型，也不是泛用无头爬虫框架，而是面向 AI Agent 的一套**正交、强约束、诚实表达边界**的浏览器逆向原语：
+
+- **只声明边界，不教 AI 怎么做**：工具层只提供原语与客观硬契约（作用域、非回溯、FIFO 淘汰、ID 失效、截断阈值、能力盲区），不在 schema 或输出里塞逆向 SOP 说教；策略归上层 Skill / Prompt。
+- **方法即约束，零静默忽略**：互斥或在当前状态下无效的参数一律显式报 `INVALID_ARGUMENT` / `PRECONDITION_FAILED`；移除由 AI 自签的 `confirm` 伪约束（宿主审批由 MCP `annotations` 声明），保留写文件防误覆写的 `confirmOverwrite` 真边界。
+- **正交拆分与单一真相源**：页面/Frame/网络/WebSocket/源码等静态快照按「列表 / 详情 / 落盘」拆分，保持所有高频读工具纯净 `readOnlyHint: true`；`text` 与 `structuredContent` 由同一份领域快照渲染，全部工具显式声明 `outputSchema`。
+- **完整逆向闭环**：涵盖 URL/inline/`scriptId` 坐标断点、文档加载前主世界预注入（`add_init_script`）、含 `HttpOnly` 的 Cookie 快照（`list_cookies`）与 `Set-Cookie` 溯源、非回溯网络/WebSocket 捕获与本地文件工作台。
+
+完整设计哲学、系统分层与运行时硬边界见 **[docs/design.md](docs/design.md)**，全量工具契约见 **[docs/tool-reference.md](docs/tool-reference.md)**。
 
 ## 专用 Patchright fork
 
-js-reverse-mcp 不再直接依赖 Patchright 的大众发行包，而是使用专门为本 MCP 编译发布的 [`@zhizhuodemao/patchright`](https://www.npmjs.com/package/@zhizhuodemao/patchright)。这个 fork 会在独立仓库持续维护，并随本 MCP 的实际检测样本演进。
-
-- 不再直接依赖 Patchright 大众发行包
-- 针对已确认的上游共享实现特征进行协议层调整并重新编译发布
-- 反检测调整不依赖页面级 JS 注入
-- 保留 evaluate、locator 和页面控制等原始能力
-- fork 在面向本 MCP 的专用仓库中持续维护
-
-公开文档仅说明设计边界，不展开内部检测样本与实现细节。专用 fork 的目标是减少已确认的共享实现特征，而不是承诺浏览器自动化绝对不可检测。
+默认依赖为本 MCP 独立维护发布的 [`@zhizhuodemao/patchright`](https://www.npmjs.com/package/@zhizhuodemao/patchright)，在协议层消除已知共享自动化特征，不依赖页面级 JS 注入；强反爬站点可按需启用 `--cloak`（[CloakBrowser](https://github.com/CloakHQ/CloakBrowser) 源码层指纹 patch）。公开文档仅声明设计边界，不承诺绝对不可检测。
 
 ## 系统要求
 
@@ -131,25 +124,9 @@ npm run build
 }
 ```
 
-## AI-first 设计
-
-> **最高设计原则（AI-Native）**：每一个工具、每一个参数、每一个返回字段，都应该能够解释它**帮 AI 作出了什么判断**、**避免了什么错误**，或者**减少了哪一次不必要的调用**。同时，工具必须诚实表达观测范围、截断边界与副作用状态，不把未观测到的信息伪装成正常结果，也不凭单一现象推断未验证状态。
-
-这条原则是本项目修复 Bug、重构模块边界与新增能力的共同依据。
-
-这个项目的核心目标不是“能操作浏览器”，而是让 AI Agent 能稳定完成一轮真实 JS 逆向任务：打开页面、过风控、定位脚本、保存源码、设置断点、触发行为、检查运行时、导出网络材料、复现状态，然后继续推理。
-
-几个设计取向贯穿在代码里：
-
-- **工具是 Agent primitives，不是 DevTools 菜单映射**：`list_network_requests` 既能列索引，也能按 `reqid` 查详情，还能用 `outputFile` 导出精确材料；`evaluate_script` 既能在页面执行，也能在断点 call frame 执行，还能接收 `localFilePath` 输入。
-- **输出要能指导下一步**：列表输出保持短而可扫描；详情输出有边界；长结果提示导出；pending 请求区分「在途等待」与「断点暂停」，避免误导 Agent 盲目恢复执行或无限等待。
-- **本地文件是分析工作台**：`save_script_source`、`list_network_requests(..., outputFile)`、`evaluate_script(..., localFilePath)` 让 Agent 能在浏览器、网络和本地文件之间往返，而不是把大段代码或二进制数据塞进聊天上下文。
-- **状态可清理、流程可重放**：默认 profile 保留登录态；`--isolated` 提供一次性干净环境；`clear_site_data` 只清当前站点相关状态，用来反复复现 cookie 生成、风控初始化和请求链路。
-- **反检测服务于调试链路**：CDP 静默导航、真实视口、Google referer、专用 Patchright fork 和 CloakBrowser 的目标都是让 Agent 能进入目标页面继续分析，而不是把项目变成一个泛用爬虫框架。
-
 ## 反检测机制（支撑能力）
 
-反检测是 js-reverse-mcp 的底层支撑能力之一。包装层（这个 MCP 自己）**零 JS 注入**、不做 `Object.defineProperty` hack（那本身就是检测信号）。所有反检测都在两个互不重叠的层：
+包装层本身**默认零 JS 注入**，反检测由两层正交承担（详见 [docs/anti-detection-work.md](docs/anti-detection-work.md) 与 [docs/cloak.md](docs/cloak.md)）：
 
 | 层                             | 默认模式                                                                                                                                              | `--cloak` 模式                                                                                                                    |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -229,62 +206,6 @@ npm run build
 | 工具              | 描述                                                                       |
 | ----------------- | -------------------------------------------------------------------------- |
 | `evaluate_script` | 在运行态（隔离/主世界）或暂停调用帧执行 JavaScript，支持落盘与本地输入文件 |
-
-## 使用示例
-
-### JS 逆向基本流程
-
-1. **打开目标页面**
-
-```
-打开 https://example.com 并列出所有加载的 JS 脚本
-```
-
-2. **查找目标函数**
-
-```
-在所有脚本中搜索包含 "encrypt" 的代码
-```
-
-3. **设置断点**
-
-```
-在加密函数入口处设置断点
-```
-
-4. **触发并分析**
-
-```
-在页面上触发操作，断点命中后检查参数、调用栈和作用域变量
-```
-
-### WebSocket 协议分析
-
-```
-列出 WebSocket 连接，分析消息模式，查看特定类型的消息内容
-```
-
-### Agent 推荐的完整捕获流程
-
-因为导航阶段会刻意保持 CDP 静默，首次进入目标页时不会立即打开 Network / Debugger 域。推荐流程是先过风控，再刷新捕获：
-
-```
-1. new_page 打开目标页
-2. 调用 list_network_requests 激活 collectors
-3. navigate_page(type="reload") 刷新页面
-4. 再次 list_network_requests 查看完整请求
-5. 对关键 reqid 使用 get_network_request 查看详情或 save_network_request 导出原始材料
-```
-
-### Cookie / 风控重放流程
-
-```
-1. list_cookies 查看当前生效 Cookie（含 HttpOnly），或 clear_site_data 清理当前站点状态
-2. navigate_page(type="reload") 重新触发初始化
-3. list_network_requests 找到设置 cookie 或提交 sensor 的请求
-4. save_network_request 导出 requestBody / responseHeaders / responseBody
-5. 用 evaluate_script + localFilePath 在页面上下文中复算或验证
-```
 
 ## 配置选项
 
@@ -414,7 +335,7 @@ CLI 保持精简，所有 flag 都是可选项。**99% 场景默认即可**。�
 
 ## Agent 路由评测（维护者）
 
-`npm run eval:routing:validate` 会离线校验实际 MCP `tools/list`、server instructions 与 `evals/tool-routing.json` 的 30 条工具选择契约；该命令不会访问模型端点，并已纳入 presubmit。
+`npm run eval:routing:validate` 会离线校验实际 MCP `tools/list`、server instructions 与 `evals/tool-routing.json` 的 35 条工具选择契约；该命令不会访问模型端点，并已纳入 presubmit。
 
 真实模型评测是显式 opt-in，会逐条调用 OpenAI-compatible Chat Completions 端点并可能产生费用：
 

@@ -39,29 +39,22 @@ Thanks to Infistar.cc for sponsoring js-reverse-mcp and providing model-service 
 
 Positioning: Claude Code / Codex model API configuration support.
 
-## Features
+## Design Philosophy & Goal (AI-Native)
 
-- **AI-native tool design**: tool granularity, output boundaries, and error guidance are designed around Agent decisions
-- **Replayable workflows**: script source, raw network data, and binary results can be exported to local files and reused as later inputs
-- **Breakpoint-context execution**: evaluate directly in paused call frames, inspect scope variables, step through code with source context
-- **Script analysis**: list loaded JS, search code, get/save source, and auto-format large minified scripts
-- **Network & WebSocket analysis**: request initiator stacks, XHR breakpoints, Set-Cookie detection, raw body/header export, WebSocket message grouping
-- **Browser-state replay**: clear current-site cookies, cache, storage, and sessionStorage to reproduce cookie and anti-bot initialization flows
-- **Headed + persistent by default**: visible browser, cookies and localStorage survive across sessions
-- **Dedicated Patchright core**: uses a project-maintained Patchright fork that continuously addresses known shared upstream implementation characteristics
-- **Optional anti-detection layer**: dedicated Patchright protocol-layer stealth by default; add `--cloak` for CloakBrowser on strong anti-bot sites
+> **Highest Design Principle**: Every tool, every parameter, and every returned field must explain **what judgment it helps the AI make**, **what mistake it prevents**, or **which unnecessary tool call it eliminates**.
+
+`js-reverse-mcp` is neither a 1:1 Chrome DevTools Protocol wrapper nor a headless scraping framework. It provides an **orthogonal, strictly constrained, boundary-honest set of browser reverse-engineering primitives** for AI agents:
+
+- **Declare boundaries, never teach strategy**: Tool schemas and outputs state hard facts and limits (scope, non-retroactive capture, FIFO eviction, ID expiration, truncation limits, visibility gaps) without workflow lectures or `Tip:`/`Next step:` noise; strategy belongs in skills or prompts.
+- **Methods are constraints, zero silent ignores**: Mutually exclusive or state-invalid parameters fail explicitly with `INVALID_ARGUMENT` / `PRECONDITION_FAILED`. Self-signed `confirm` flags are replaced by MCP host `annotations`, while `confirmOverwrite` stays as a real boundary against overwriting existing files.
+- **Orthogonal primitives & single source of truth**: Retained snapshots (pages, frames, network, WebSocket, scripts) split cleanly into list / detail / export primitives so read-only tools stay purely `readOnlyHint: true`. Text and `structuredContent` render from the same domain snapshot, and every tool declares an `outputSchema`.
+- **Complete reverse-engineering primitives**: URL / `scriptId` (inline & eval) / text breakpoints, per-page pre-load main-world injection (`add_init_script`), full `HttpOnly`-aware cookie snapshots (`list_cookies`) plus `Set-Cookie` provenance, and local-file export/input round-trips.
+
+See **[docs/design.en.md](docs/design.en.md)** for the full architecture and runtime boundaries, and **[docs/tool-reference.md](docs/tool-reference.md)** for auto-generated tool contracts.
 
 ## Dedicated Patchright Fork
 
-js-reverse-mcp no longer depends directly on the general Patchright distribution. It uses [`@zhizhuodemao/patchright`](https://www.npmjs.com/package/@zhizhuodemao/patchright), rebuilt specifically for this MCP and maintained in a dedicated repository.
-
-- No direct dependency on the general Patchright distribution
-- Protocol-level adjustments and a dedicated build for confirmed shared upstream implementation characteristics
-- Anti-detection adjustments do not rely on page-level JavaScript injection
-- Original evaluate, locator, and page-control capabilities remain available
-- Ongoing maintenance in a repository dedicated to this MCP
-
-Public documentation describes only the design boundary, not internal detection samples or implementation details. The fork aims to reduce confirmed shared implementation characteristics; it does not claim that browser automation is absolutely undetectable.
+This server depends on [`@zhizhuodemao/patchright`](https://www.npmjs.com/package/@zhizhuodemao/patchright), a dedicated Patchright fork maintained for this MCP to suppress protocol-level automation signals without page-level JS injection. For stronger anti-bot sites, `--cloak` enables [CloakBrowser](https://github.com/CloakHQ/CloakBrowser) source-level fingerprint patches. Public docs describe design boundaries without claiming absolute undetectability.
 
 ## Requirements
 
@@ -131,25 +124,9 @@ Then use local path in your MCP configuration:
 }
 ```
 
-## AI-First Design
-
-> **Highest Design Principle (AI-Native)**: Every tool, every parameter, and every returned field should be able to explain **what judgment it helps the AI make**, **what mistake it prevents**, or **which unnecessary tool call it eliminates**. At the same time, tools must report observation scope, truncation boundaries, and side-effect states honestly—never disguising uncollected data as a clean empty result or inferring an unverified state from a single symptom.
-
-This principle serves as the shared bar for every bug fix, architectural refactor, and new capability in this project.
-
-The core goal of this project is not "operate a browser". It is to let an AI Agent complete a real JavaScript reverse-engineering loop: open a page, pass risk checks, locate scripts, save source, set breakpoints, trigger behavior, inspect runtime state, export network material, reset state, and continue reasoning.
-
-Several design choices show up throughout the codebase:
-
-- **Tools are Agent primitives, not DevTools menu items**: `list_network_requests` can list an index, inspect a `reqid`, or export exact material with `outputFile`; `evaluate_script` can run in the page, in a paused call frame, and with one local file passed through `localFilePath`.
-- **Outputs should guide the next action**: list output stays short and scannable; detail output is bounded; large results point to export paths; pending requests distinguish in-flight waiting from a paused debugger instead of blindly telling the Agent to resume or waiting forever.
-- **Local files are the analysis workbench**: `save_script_source`, `list_network_requests(..., outputFile)`, and `evaluate_script(..., localFilePath)` let the Agent move between browser state, network captures, and local files without stuffing huge code or binary blobs into chat context.
-- **State can be cleaned and replayed**: the default profile preserves login state; `--isolated` gives a disposable clean environment; `clear_site_data` clears current-site state for repeated cookie-generation, risk-control, and request-chain analysis.
-- **Anti-detection serves the debugging loop**: silent CDP navigation, real viewport, Google referer, the dedicated Patchright fork, and CloakBrowser exist so the Agent can enter the target page and keep analyzing. This project is not a generic crawler framework.
-
 ## Anti-Detection (Supporting Capability)
 
-Anti-detection is one of js-reverse-mcp's supporting capabilities. The wrapper itself injects **zero** JavaScript and runs no `Object.defineProperty` hacks — those would themselves become detectable. All anti-detection happens in two well-separated layers:
+The MCP wrapper performs **zero implicit JS stealth injection**; anti-detection lives in two orthogonal layers (see [docs/anti-detection-work.en.md](docs/anti-detection-work.en.md) and [docs/cloak.en.md](docs/cloak.en.md)):
 
 | Layer                                 | Default mode                                                                                                                                                                                             | `--cloak` mode                                                                                                                                 |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -229,62 +206,6 @@ When to enable `--cloak`: only for sites that block you on fingerprint despite a
 | Tool              | Description                                                                                               |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
 | `evaluate_script` | Evaluate JavaScript in running (isolated/main world) or paused call-frame context, with file export/input |
-
-## Usage Examples
-
-### Basic JS Reverse Engineering Workflow
-
-1. **Open the target page**
-
-```
-Open https://example.com and list all loaded JS scripts
-```
-
-2. **Find target functions**
-
-```
-Search all scripts for code containing "encrypt"
-```
-
-3. **Set breakpoints**
-
-```
-Set a breakpoint at the entry of the encryption function
-```
-
-4. **Trigger and analyze**
-
-```
-Trigger an action on the page, then inspect arguments, call stack and scope variables when the breakpoint hits
-```
-
-### WebSocket Protocol Analysis
-
-```
-List WebSocket connections, analyze message patterns, view messages of specific types
-```
-
-### Agent-Friendly Full Capture Flow
-
-Navigation intentionally stays CDP-silent during the first page load. The recommended flow is to pass risk controls first, then reload with collectors active:
-
-```
-1. Open the target page with new_page
-2. Call list_network_requests to activate collectors
-3. Reload with navigate_page(type="reload")
-4. Call list_network_requests again to inspect the complete request list
-5. Inspect a key reqid with get_network_request or export exact data with save_network_request
-```
-
-### Cookie / Risk-Control Replay Flow
-
-```
-1. Inspect effective cookies (including HttpOnly) with list_cookies, or reset site state with clear_site_data
-2. Reload with navigate_page(type="reload")
-3. Use list_network_requests to find cookie-setting or sensor-submitting requests
-4. Export requestBody / responseHeaders / responseBody via save_network_request
-5. Use evaluate_script + localFilePath to recompute or verify in page context
-```
 
 ## Configuration Options
 
@@ -414,7 +335,7 @@ See [docs/cloak.en.md](docs/cloak.en.md) for when `--cloak` is the right call (a
 
 ## Agent routing evaluation (maintainers)
 
-`npm run eval:routing:validate` checks the actual MCP `tools/list`, server instructions, and the 30 tool-selection contracts in `evals/tool-routing.json` entirely offline. It is part of presubmit and never calls a model endpoint.
+`npm run eval:routing:validate` checks the actual MCP `tools/list`, server instructions, and the 35 tool-selection contracts in `evals/tool-routing.json` entirely offline. It is part of presubmit and never calls a model endpoint.
 
 The real-model evaluation is explicitly opt-in. It makes one request per case to an OpenAI-compatible Chat Completions endpoint and may incur cost:
 
