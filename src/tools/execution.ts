@@ -21,7 +21,7 @@ import {createToolOutputSchema, defineTool} from './ToolDefinition.js';
 export const getRequestInitiator = defineTool({
   name: 'get_request_initiator',
   description:
-    'Non-pausing first action for tracing which JavaScript initiated a retained HTTP request when CDP initiator evidence was active. Pass the reqid from list_network_requests; because initiator capture starts lazily and is not retroactive, an older request may have no stack—in that case reproduce the action and inspect the new reqid, or set break_on_xhr before reproduction when runtime values are required. If the captured stack identifies the code, inspect its URL/location with get_script_source. If arguments, locals, or a dynamically built payload are still needed, use break_on_xhr, reproduce, then call get_paused_info or evaluate_script before stepping or resuming. This tool only reads retained evidence and does not pause or reproduce the request.',
+    'Returns the retained CDP initiator and async call stack (1-based line, 0-based column) for one captured HTTP request by reqid. Read-only and non-pausing. Initiator capture starts lazily and is not retroactive; navigations or earlier requests may have no script stack.',
   annotations: {
     title: 'Get Request Initiator',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -132,7 +132,7 @@ export const getRequestInitiator = defineTool({
 export const getPausedInfo = defineTool({
   name: 'get_paused_info',
   description:
-    'Inspects the current call stack, source locations, and selected call-frame scopes after a code/XHR breakpoint or explicit pause has stopped execution. It neither creates a pause nor resumes one. Returned frameIndex values and callFrameIds belong only to the current pause and expire after any step or resume; use evaluate_script with frameIndex for a focused expression, then step or pause_or_resume(action="resume").',
+    'Returns current debugger pause state: {paused: false} while running, or pause reason, hit breakpoints, call stack (1-based line, 0-based column), and bounded non-global scope variables (up to 20 per scope, 200-char value preview) while paused. Read-only; frameIndex and callFrameId expire on step or resume.',
   annotations: {
     title: 'Get Paused Info',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -373,7 +373,7 @@ export const getPausedInfo = defineTool({
 export const pauseOrResume = defineTool({
   name: 'pause_or_resume',
   description:
-    'Explicitly requests an immediate pause or resumes an existing paused execution; it never toggles implicitly. Use a code breakpoint or break_on_xhr instead when a specific statement/request should stop, and use get_paused_info before resuming if evidence must be collected. Resuming invalidates current callFrameIds and frame indices.',
+    'Explicitly requests a pause (while running) or resumes execution (while paused); fails with CONFLICT if already in the target state. Resuming invalidates current callFrameIds and frame indices.',
   annotations: {
     title: 'Pause / Resume',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -387,9 +387,7 @@ export const pauseOrResume = defineTool({
   schema: {
     action: zod
       .enum(['pause', 'resume'])
-      .describe(
-        'Use "pause" only while running, or "resume" only after a breakpoint/manual pause. Resume after get_paused_info/evaluate_script/step inspection is complete.',
-      ),
+      .describe('"pause" while running, or "resume" while paused.'),
   },
   handler: async (request, response, context) => {
     const debugger_ = context.debuggerContext;
@@ -435,7 +433,7 @@ export const pauseOrResume = defineTool({
 export const step = defineTool({
   name: 'step',
   description:
-    'Advances JavaScript execution by one debugger operation from an existing pause and returns the next stopped call frame with concise source context. Use after get_paused_info or evaluate_script when control flow still needs tracing; it cannot start from running execution. Each advance invalidates prior callFrameIds, so inspect the new pause again as needed, then use pause_or_resume(action="resume") to finish.',
+    'Advances paused JavaScript execution by one debugger step (over, into, or out) and returns the new top call frame (1-based line, 0-based column), argument preview, and 200-char source snippet. Fails with PRECONDITION_FAILED if not paused; invalidates prior callFrameIds.',
   annotations: {
     title: 'Step',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -462,7 +460,7 @@ export const step = defineTool({
     direction: zod
       .enum(['over', 'into', 'out'])
       .describe(
-        'Choose "over" for the next statement without entering calls, "into" to follow a call, or "out" to continue until the current function returns.',
+        '"over" (next statement), "into" (enter call), or "out" (return from current function).',
       ),
   },
   handler: async (request, response, context) => {

@@ -12,7 +12,8 @@ import {createToolOutputSchema, defineTool} from './ToolDefinition.js';
 
 export const screenshot = defineTool({
   name: 'take_screenshot',
-  description: `Captures the visual state of the currently selected page. Use it to verify page layout, visible UI state, selector targets, in-page dialogs/modals, or the effect of a navigation/click; it is not a substitute for DOM values, network evidence, or script inspection. By default it returns the visible viewport, while fullPage=true captures the whole document; oversized captures may be saved as a temporary artifact instead of attached. Pass filePath for a reusable local artifact; existing files require confirmOverwrite=true and remain subject to --allowedRoots.`,
+  description:
+    'Captures a PNG or JPEG screenshot of the selected page viewport (or full scrollable document with fullPage=true). Attaches images under 2 MB inline; larger captures without filePath are written to a temporary file. Writing to filePath enforces --allowedRoots and requires confirmOverwrite=true for existing files.',
   annotations: {
     title: 'Take Screenshot',
     category: ToolCategory.DEBUGGING,
@@ -30,34 +31,32 @@ export const screenshot = defineTool({
     format: zod
       .enum(['png', 'jpeg'])
       .default('png')
-      .describe(
-        'Image format for the attachment or saved file. Defaults to png; use jpeg when smaller lossy output is preferred.',
-      ),
+      .describe('Image format (default: "png").'),
     quality: zod
       .number()
       .min(0)
       .max(100)
       .optional()
       .describe(
-        'Compression quality for JPEG format (0-100). Higher values mean better quality but larger file sizes. Ignored for PNG format.',
+        'JPEG compression quality (0-100). Only valid when format="jpeg".',
       ),
     fullPage: zod
       .boolean()
       .optional()
       .describe(
-        'Capture the entire scrollable document when true; leave false or omit it for the currently visible viewport.',
+        'Capture the entire scrollable document when true; defaults to visible viewport.',
       ),
     filePath: zod
       .string()
       .optional()
       .describe(
-        'Optional absolute or working-directory-relative path for a reusable screenshot artifact. Omit it to attach the image directly. Subject to --allowedRoots when configured.',
+        'Destination path (absolute or working-directory-relative; subject to --allowedRoots). Omit to attach inline.',
       ),
     confirmOverwrite: zod
       .boolean()
       .default(false)
       .describe(
-        'Must be true when filePath already exists. New files do not require confirmation.',
+        'Must be true to overwrite an existing filePath. Invalid unless filePath is provided.',
       ),
   },
   handler: async (request, response, context) => {

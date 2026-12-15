@@ -28,7 +28,7 @@ const DEFAULT_OFFSET_LENGTH = 1000;
 export const listScripts = defineTool({
   name: 'list_scripts',
   description:
-    'Discovers JavaScript currently loaded in the selected debugger context—the main frame by default, or the frame chosen with select_frame. Use select_frame first for iframe-specific source/debugger work. Includes external, inline, and eval scripts in that context; if you already know a function name, endpoint, or code literal, use search_in_sources instead. Each result includes a context-scoped scriptId that expires on reload, navigation, or debugger target change and, for external scripts, a URL that is the preferred selector for get_script_source or save_script_source.',
+    'Lists JavaScript scripts currently loaded in the selected debugger context (external, inline, and eval). Read-only. Returned scriptIds expire on navigation or debugger target change.',
   annotations: {
     title: 'List Scripts',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -54,7 +54,7 @@ export const listScripts = defineTool({
       .string()
       .optional()
       .describe(
-        'Case-insensitive URL substring used to narrow external scripts. It does not search source text or match unnamed inline/eval scripts; use search_in_sources for code-content queries.',
+        'Case-insensitive URL substring filter. Matches external script URLs only; excludes unnamed inline/eval scripts.',
       ),
     ...paginationSchema,
   },
@@ -125,7 +125,7 @@ export const listScripts = defineTool({
 export const getScriptSource = defineTool({
   name: 'get_script_source',
   description:
-    'Reads a small source region around a search match, paused location, or known statement without executing or pausing the page. Select by URL when available because URL-backed scripts can be resolved again after navigation; use the debugger-context-scoped scriptId only for current inline/eval scripts. Use line ranges for normal source and offset/length for minified single-line bundles. For a whole, minified, or WASM source, use save_script_source; to observe runtime values next, call set_breakpoint_on_text against the original loaded source.',
+    'Reads bounded source text for one loaded script by url OR scriptId (mutually exclusive) without executing or pausing the page. Inline line/full reads truncate above 4000 characters; offset/length reads an explicit character slice. WASM scripts return byte length metadata only.',
   annotations: {
     title: 'Get Script Source',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -151,13 +151,13 @@ export const getScriptSource = defineTool({
       .string()
       .optional()
       .describe(
-        'URL from list_scripts, search_in_sources, or a call stack. Preferred stable selector for URL-backed scripts; resolution tries an exact match before a substring match, so provide enough of the URL to avoid ambiguity.',
+        'Script URL (exact match tried before substring match). Mutually exclusive with scriptId.',
       ),
     scriptId: zod
       .string()
       .optional()
       .describe(
-        'Debugger-context-scoped script ID from list_scripts, search_in_sources, or paused information. Required for unnamed inline/eval scripts, but invalid after reload, navigation, or debugger target/frame change; prefer url for external scripts.',
+        'Context-scoped script ID (invalidated on navigation/target change). Mutually exclusive with url.',
       ),
     startLine: zod
       .number()
@@ -165,7 +165,7 @@ export const getScriptSource = defineTool({
       .min(1)
       .optional()
       .describe(
-        'Inclusive 1-based start line, typically copied from search_in_sources or paused information. Use with endLine for normal multi-line source.',
+        'Inclusive 1-based start line. Mutually exclusive with offset/length.',
       ),
     endLine: zod
       .number()
@@ -173,7 +173,7 @@ export const getScriptSource = defineTool({
       .min(1)
       .optional()
       .describe(
-        'Inclusive 1-based end line for a bounded multi-line snippet. Omit both line bounds and use offset/length for a minified single-line bundle.',
+        'Inclusive 1-based end line (>= startLine). Mutually exclusive with offset/length.',
       ),
     offset: zod
       .number()
@@ -181,7 +181,7 @@ export const getScriptSource = defineTool({
       .min(0)
       .optional()
       .describe(
-        'Zero-based character offset into the original source. Use for a bounded read of minified single-line code when line ranges would be too large.',
+        'Zero-based character offset into the original source. Mutually exclusive with startLine/endLine.',
       ),
     length: zod
       .number()
@@ -189,7 +189,7 @@ export const getScriptSource = defineTool({
       .positive()
       .optional()
       .describe(
-        'Maximum characters to return from offset (default: 1000 when offset is provided). Invalid unless offset is provided.',
+        'Maximum characters to return from offset (default: 1000). Invalid unless offset is provided.',
       ),
   },
   handler: async (request, response, context) => {
@@ -252,7 +252,7 @@ export const getScriptSource = defineTool({
       if (bytecode) {
         const binaryData = Buffer.from(bytecode, 'base64');
         response.appendResponseLine(
-          `Script ${scriptId} is a WebAssembly binary file (${binaryData.length} bytes). Please use save_script_source to download it as a .wasm file.`,
+          `Script ${scriptId} is a WebAssembly binary (${binaryData.length} bytes; text source unavailable inline).`,
         );
         response.setStructuredContent({
           scriptId,
@@ -396,7 +396,7 @@ export const getScriptSource = defineTool({
 export const saveScriptSource = defineTool({
   name: 'save_script_source',
   description:
-    'Saves one complete JavaScript or WASM source for local inspection when an inline snippet is insufficient, especially for large or minified bundles. Prefer get_script_source for a small known region and search_in_sources to locate text across loaded scripts first. With format=true, destinations using a supported JavaScript/TypeScript extension are formatted by default; other extensions preserve raw source, and formatted line numbers may differ from the live page. Use distinctive text plus the original URL with set_breakpoint_on_text for runtime debugging. The returned filename is the resolved local path, while scriptId remains scoped to the current debugger context.',
+    'Writes one complete JavaScript or WebAssembly script to a local file by url OR scriptId (mutually exclusive). Subject to --allowedRoots and requires confirmOverwrite=true for existing files. With format=true and a JS/TS file extension, Prettier reformats output (formatted line numbers will differ from live debugger locations).',
   annotations: {
     title: 'Save Script Source',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -416,31 +416,31 @@ export const saveScriptSource = defineTool({
       .string()
       .optional()
       .describe(
-        'URL from list_scripts, search_in_sources, or a call stack. Preferred over scriptId because it can be resolved again after navigation; exact match is tried before substring match.',
+        'Script URL (exact match tried before substring match). Mutually exclusive with scriptId.',
       ),
     scriptId: zod
       .string()
       .optional()
       .describe(
-        'Debugger-context-scoped script ID from list_scripts or search_in_sources. Use for unnamed inline/eval scripts; it becomes invalid after reload, navigation, or debugger target/frame change.',
+        'Context-scoped script ID (invalidated on navigation/target change). Mutually exclusive with url.',
       ),
     filePath: zod
       .string()
       .describe(
-        'Destination path for the complete source, absolute or relative to the server working directory and subject to --allowedRoots. A JavaScript/TypeScript extension enables formatting; use .wasm for bytecode or another extension to preserve raw text.',
+        'Destination path (absolute or working-directory-relative; subject to --allowedRoots).',
       ),
     confirmOverwrite: zod
       .boolean()
       .default(false)
       .describe(
-        'Set true only to authorize replacing an existing filePath. A new file does not require overwrite confirmation.',
+        'Must be true to overwrite an existing filePath. New files do not require confirmation.',
       ),
     format: zod
       .boolean()
       .optional()
       .default(true)
       .describe(
-        'Format supported JavaScript/TypeScript extensions for readability (default: true). Set false when exact source bytes or original line layout matter; formatted line numbers cannot be used as live breakpoint locations.',
+        'Format JS/TS extensions with Prettier (default: true). Formatted line numbers do not match live page locations.',
       ),
   },
   handler: async (request, response, context) => {
@@ -545,7 +545,7 @@ export const saveScriptSource = defineTool({
 export const searchInSources = defineTool({
   name: 'search_in_sources',
   description:
-    'Finds a known function name, endpoint, string literal, token, or code pattern in JavaScript loaded by the selected debugger context—the main frame by default, or the frame chosen with select_frame. It searches external, inline/eval, and minified sources in that context without executing or pausing the page, returning 1-based lines plus context-scoped scriptIds; URLs are the preferred selectors for URL-backed matches. Use select_frame first for iframe-specific source work, get_script_source for nearby context, save_script_source for a whole bundle, or set_breakpoint_on_text when runtime values are needed. For a known captured request, prefer get_request_initiator before a broad source search.',
+    'Searches loaded external, inline, eval, and minified scripts in the selected debugger context for text or regex without executing or pausing the page. Read-only. Returns 1-based line numbers, centered line previews, and context-scoped scriptIds.',
   annotations: {
     title: 'Search in Sources',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -572,21 +572,19 @@ export const searchInSources = defineTool({
     query: zod
       .string()
       .describe(
-        'Source text to locate, or a regular-expression pattern when isRegex=true. Prefer a distinctive function name, endpoint, property, or literal that can also anchor set_breakpoint_on_text.',
+        'Literal text to match, or a regular-expression pattern when isRegex=true.',
       ),
     caseSensitive: zod
       .boolean()
       .optional()
       .default(false)
-      .describe(
-        'Match case exactly when true. Leave false for discovery; set true when choosing exact code text for a breakpoint.',
-      ),
+      .describe('Case-sensitive match when true (default: false).'),
     isRegex: zod
       .boolean()
       .optional()
       .default(false)
       .describe(
-        'Interpret query as a regular expression when true. Leave false for literal endpoint, token, and code-text searches.',
+        'Treat query as a regular expression when true (default: false).',
       ),
     maxResults: zod
       .number()
@@ -609,13 +607,13 @@ export const searchInSources = defineTool({
       .optional()
       .default(false)
       .describe(
-        'Skip sources with very long lines when true. Keep the default false for reverse engineering because relevant code often exists only in compressed bundles.',
+        'Skip lines longer than 10,000 characters when true (default: false).',
       ),
     urlFilter: zod
       .string()
       .optional()
       .describe(
-        'Case-insensitive script-URL substring used to narrow matches to a known bundle or domain. It excludes unnamed inline/eval scripts.',
+        'Case-insensitive script-URL substring filter. Excludes unnamed inline/eval scripts.',
       ),
   },
   handler: async (request, response, context) => {
@@ -753,10 +751,6 @@ export const searchInSources = defineTool({
         });
       }
 
-      response.appendResponseLine('---');
-      response.appendResponseLine(
-        'Tip: Use get_script_source(url=..., startLine, endLine) to view full context around a match. Using url is preferred over scriptId as it stays valid across page navigations.',
-      );
       response.setStructuredContent({
         query,
         totalMatches,

@@ -186,7 +186,8 @@ export const listCookies = defineTool({
 
 export const clearSiteData = defineTool({
   name: 'clear_site_data',
-  description: `Irreversibly clear browser state after confirm=true to create a clean replay environment for the selected page. Use this before replaying login, session creation, storage initialization, or other state-dependent flows; do not use it to inspect cookies or determine which response set one. For cookie provenance, including HttpOnly, Secure, and SameSite attributes, use list_network_requests with cookieName first. Cleanup covers cookies affecting the selected page's HTTP(S) frames—including HttpOnly and Secure cookies through the browser context—persistent storage for those frame origins, and each HTTP(S) frame's sessionStorage. It does not reload the page. The browser HTTP cache is global and is preserved by default; set clearBrowserCache=true only when that wider cross-page effect is explicitly intended.`,
+  description:
+    'Irreversibly clears cookies (including HttpOnly/Secure) affecting the selected page HTTP(S) frames, origin storage for those frame origins, and each frame sessionStorage. Requires an http(s) page and non-paused execution. Does not reload the page; preserves the global browser HTTP cache unless clearBrowserCache=true.',
   annotations: {
     title: 'Clear Site Data',
     category: ToolCategory.BROWSER_STATE,
@@ -212,7 +213,7 @@ export const clearSiteData = defineTool({
       .optional()
       .default(false)
       .describe(
-        'Also clear the browser-wide HTTP cache. Leave false for site-scoped replay cleanup. Setting true has a wider global effect on every page and origin in this browser, not only the selected page or its frame origins.',
+        'Also clear the global browser-wide HTTP cache across all origins and pages (default: false).',
       ),
   },
   handler: async (request, response, context) => {
@@ -443,9 +444,7 @@ export const clearSiteData = defineTool({
       response.appendResponseLine(`- ${warning}`);
     }
 
-    response.appendResponseLine(
-      'The page was not reloaded. Use navigate_page({type:"reload"}) to replay cookie generation.',
-    );
+    response.appendResponseLine('The page was not reloaded.');
     response.setStructuredContent({
       origin: url.origin,
       url: pageUrl,

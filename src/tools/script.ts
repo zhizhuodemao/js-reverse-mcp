@@ -156,7 +156,7 @@ async function runCancellableEvaluation<T>(
 export const evaluateScript = defineTool({
   name: 'evaluate_script',
   description:
-    "Evaluates one focused JavaScript function for DOM/page state, web storage, page-defined globals, a paused-frame expression, or browser-side processing of one local file. Use it when those runtime values are the goal and no narrower evidence tool applies. Do not use document.cookie or page evaluation to investigate HttpOnly/Secure cookies, Set-Cookie provenance, or captured HTTP evidence; use list_network_requests with cookieName/reqid, and use search_in_sources/get_script_source for source discovery. While running, evaluation uses the selected frame's isolated world by default or its page main world with mainWorld=true; while paused, it always uses the chosen call frame and ignores mainWorld. Call get_paused_info before paused evaluation, then step or resume when finished. Arbitrary code can change page/external state and requires confirm=true; inline results are bounded, so use outputFile for exact large or binary results.",
+    'Evaluates a JavaScript function in the selected frame (isolated world by default, or page main world with mainWorld=true) without forcing Debugger activation, or in a paused call frame by frameIndex while execution is paused. Inline JSON results truncate at 8192 characters and binary ArrayBuffer/typed-array results require outputFile; localFilePath passes one host file (<=10 MiB running, <=512 KiB paused) as {localFile: {path, name, size, base64, text?}}. File I/O enforces --allowedRoots.',
   annotations: {
     title: 'Evaluate Script',
     category: ToolCategory.DEBUGGING,
@@ -177,13 +177,13 @@ export const evaluateScript = defineTool({
     function: zod
       .string()
       .describe(
-        'JavaScript function declaration invoked by the tool, for example `() => document.title` or `async () => await Promise.resolve(location.href)`. Return JSON-serializable data; ArrayBuffer/typed arrays require outputFile for exact bytes. With localFilePath, accept `async ({localFile}) => ...` and read localFile.text for UTF-8 or localFile.base64 for exact bytes.',
+        'JavaScript function declaration invoked by the tool (e.g. `() => document.title` or `async ({localFile}) => ...`). Must return JSON-serializable data or ArrayBuffer/typed array (requires outputFile).',
       ),
     mainWorld: zod
       .boolean()
       .optional()
       .describe(
-        "Running-page mode only: false (default) uses the selected frame's isolated world; true uses its page main world. Invalid while execution is paused.",
+        'Running mode only: false (default) uses isolated world; true uses page main world. Invalid while paused.',
       ),
     frameIndex: zod
       .number()
@@ -191,13 +191,13 @@ export const evaluateScript = defineTool({
       .min(0)
       .optional()
       .describe(
-        'Paused mode only: zero-based call frame index from get_paused_info (default: 0 while paused). Invalid while execution is running.',
+        'Paused mode only: zero-based call frame index (default: 0 while paused). Invalid while running.',
       ),
     outputFile: zod
       .string()
       .optional()
       .describe(
-        'Save the exact result locally instead of returning bounded inline content. JSON-serializable values are written as JSON text and ArrayBuffer/typed arrays as raw bytes; the returned filename is resolved and subject to --allowedRoots.',
+        'Local path to write exact JSON text or raw binary bytes instead of bounded inline output. Subject to --allowedRoots.',
       ),
     confirmOverwrite: zod
       .boolean()
@@ -209,7 +209,7 @@ export const evaluateScript = defineTool({
       .string()
       .optional()
       .describe(
-        'Absolute path to one host file passed as localFile; the browser never reads the path directly. Running-page input is limited to 10 MiB, while paused call-frame input remains limited to 512 KiB. Relative paths, file:// URLs, globs, ~, and directories are rejected, access is subject to --allowedRoots, and file contents may expose sensitive host data.',
+        'Absolute path to one host file passed as {localFile} (<=10 MiB running, <=512 KiB paused). Rejects relative paths, ~, file://, globs, and directories; subject to --allowedRoots.',
       ),
   },
   handler: async (request, response, context) => {

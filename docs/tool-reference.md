@@ -53,7 +53,7 @@ content is kept for human-readable compatibility.
 
 ### `click_element`
 
-**Description:** Performs one verified, auditable click in the currently selected frame. Use it when the task requires activating a known button, link, or control after selecting the correct page/frame and identifying a CSS selector; it is the preferred minimal interaction primitive over arbitrary [`evaluate_script`](#evaluate_script) code. It does not discover elements, type text, or silently guess among matches: the selector must resolve to exactly one element unless index is explicit, and the chosen element must be visible. A click can submit data, navigate, or trigger external effects, so confirm=true is required and the result reports the exact resolved element.
+**Description:** Dispatches one real CDP mouse click on a single visible element in the selected frame. Fails with CONFLICT if selector matches multiple elements and index is omitted, or PRECONDITION_FAILED if the matched element is not visible.
 
 **Parameters:**
 
@@ -78,26 +78,26 @@ content is kept for human-readable compatibility.
 
 ### `navigate_page`
 
-**Description:** Navigates, reloads, or moves through history in the currently selected page. Use it to reproduce requests, trigger configured breakpoints, refresh scripts, or continue a workflow in the same tab; use [`new_page`](#new_page) when a separate tab is required. It does not clear cookies, storage, cache, or site data, so call [`clear_site_data`](#clear_site_data) first only when a clean replay is intended. It waits for DOMContentLoaded rather than every background resource; if a breakpoint pauses loading, use [`get_paused_info`](#get_paused_info) and then [`pause_or_resume`](#pause_or_resume)(action="resume"). Navigation invalidates old script IDs, while tracked URL and XHR/Fetch breakpoints are restored when possible.
+**Description:** Navigates, reloads, or moves history in the selected page. Waits for DOMContentLoaded only and returns early if execution pauses at a breakpoint. Does not clear cookies, storage, or cache. Invalidates previous scriptIds; URL and XHR breakpoints are restored when possible.
 
 **Parameters:**
 
-- **referer** (string) _(optional)_: Optional Referer header value for type=url. Omit to send no spoofed Referer. Invalid for back, forward, or reload.
+- **referer** (string) _(optional)_: Optional Referer header value for type="url". Invalid for back, forward, or reload.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
-- **type** (enum: "url", "back", "forward", "reload") _(optional)_: Navigation action for the selected page: url, back, forward, or reload. Use type=url together with url; omit type only when url is provided.
-- **url** (string) _(optional)_: Target URL for type=url. Do not pass it for back, forward, or reload.
+- **type** (enum: "url", "back", "forward", "reload") _(optional)_: Navigation action: url, back, forward, or reload. Defaults to "url" when url is provided.
+- **url** (string) _(optional)_: Target URL. Required for type="url"; invalid for back, forward, or reload.
 
 ---
 
 ### `new_page`
 
-**Description:** Opens a separate browser page for a URL, reusing an existing about:blank startup tab when available. Use this when the task needs another tab or should preserve the currently selected page; use [`navigate_page`](#navigate_page) to change the URL in the existing selected page instead. It waits for DOMContentLoaded, not every background resource, and then makes the opened page the target for later tools. It preserves cookies, storage, cache, and other browser state; use [`clear_site_data`](#clear_site_data) separately when a clean replay is required.
+**Description:** Opens a URL in a new browser page (reusing an existing about:blank tab if present) and selects it. Waits for DOMContentLoaded only; preserves cookies, storage, and cache.
 
 **Parameters:**
 
 - **referer** (string) _(optional)_: Optional Referer header value sent with the navigation request. Omit to send no spoofed Referer.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
-- **url** (string) **(required)**: Absolute URL to load in a separate or reusable blank page. Use [`navigate_page`](#navigate_page) instead when the current selected page should be reused.
+- **url** (string) **(required)**: Absolute URL to load.
 
 ---
 
@@ -115,11 +115,11 @@ content is kept for human-readable compatibility.
 
 ### `clear_site_data`
 
-**Description:** Irreversibly clear browser state after confirm=true to create a clean replay environment for the selected page. Use this before replaying login, session creation, storage initialization, or other state-dependent flows; do not use it to inspect cookies or determine which response set one. For cookie provenance, including HttpOnly, Secure, and SameSite attributes, use [`list_network_requests`](#list_network_requests) with cookieName first. Cleanup covers cookies affecting the selected page's HTTP(S) frames—including HttpOnly and Secure cookies through the browser context—persistent storage for those frame origins, and each HTTP(S) frame's sessionStorage. It does not reload the page. The browser HTTP cache is global and is preserved by default; set clearBrowserCache=true only when that wider cross-page effect is explicitly intended.
+**Description:** Irreversibly clears cookies (including HttpOnly/Secure) affecting the selected page HTTP(S) frames, origin storage for those frame origins, and each frame sessionStorage. Requires an http(s) page and non-paused execution. Does not reload the page; preserves the global browser HTTP cache unless clearBrowserCache=true.
 
 **Parameters:**
 
-- **clearBrowserCache** (boolean) _(optional)_: Also clear the browser-wide HTTP cache. Leave false for site-scoped replay cleanup. Setting true has a wider global effect on every page and origin in this browser, not only the selected page or its frame origins.
+- **clearBrowserCache** (boolean) _(optional)_: Also clear the global browser-wide HTTP cache across all origins and pages (default: false).
 
 ---
 
@@ -218,16 +218,16 @@ content is kept for human-readable compatibility.
 
 ### `evaluate_script`
 
-**Description:** Evaluates one focused JavaScript function for DOM/page state, web storage, page-defined globals, a paused-frame expression, or browser-side processing of one local file. Use it when those runtime values are the goal and no narrower evidence tool applies. Do not use document.cookie or page evaluation to investigate HttpOnly/Secure cookies, Set-Cookie provenance, or captured HTTP evidence; use [`list_network_requests`](#list_network_requests) with cookieName/reqid, and use [`search_in_sources`](#search_in_sources)/[`get_script_source`](#get_script_source) for source discovery. While running, evaluation uses the selected frame's isolated world by default or its page main world with mainWorld=true; while paused, it always uses the chosen call frame and ignores mainWorld. Call [`get_paused_info`](#get_paused_info) before paused evaluation, then [`step`](#step) or resume when finished. Arbitrary code can change page/external state and requires confirm=true; inline results are bounded, so use outputFile for exact large or binary results.
+**Description:** Evaluates a JavaScript function in the selected frame (isolated world by default, or page main world with mainWorld=true) without forcing Debugger activation, or in a paused call frame by frameIndex while execution is paused. Inline JSON results truncate at 8192 characters and binary ArrayBuffer/typed-array results require outputFile; localFilePath passes one host file (<=10 MiB running, <=512 KiB paused) as {localFile: {path, name, size, base64, text?}}. File I/O enforces --allowedRoots.
 
 **Parameters:**
 
 - **confirmOverwrite** (boolean) _(optional)_: Must be true to overwrite an existing outputFile. Invalid unless outputFile is provided.
-- **frameIndex** (integer) _(optional)_: Paused mode only: zero-based call frame index from [`get_paused_info`](#get_paused_info) (default: 0 while paused). Invalid while execution is running.
-- **function** (string) **(required)**: JavaScript function declaration invoked by the tool, for example `() => document.title` or `async () => await Promise.resolve(location.href)`. Return JSON-serializable data; ArrayBuffer/typed arrays require outputFile for exact bytes. With localFilePath, accept `async ({localFile}) => ...` and read localFile.text for UTF-8 or localFile.base64 for exact bytes.
-- **localFilePath** (string) _(optional)_: Absolute path to one host file passed as localFile; the browser never reads the path directly. Running-page input is limited to 10 MiB, while paused call-frame input remains limited to 512 KiB. Relative paths, file:// URLs, globs, ~, and directories are rejected, access is subject to --allowedRoots, and file contents may expose sensitive host data.
-- **mainWorld** (boolean) _(optional)_: Running-page mode only: false (default) uses the selected frame's isolated world; true uses its page main world. Invalid while execution is paused.
-- **outputFile** (string) _(optional)_: Save the exact result locally instead of returning bounded inline content. JSON-serializable values are written as JSON text and ArrayBuffer/typed arrays as raw bytes; the returned filename is resolved and subject to --allowedRoots.
+- **frameIndex** (integer) _(optional)_: Paused mode only: zero-based call frame index (default: 0 while paused). Invalid while running.
+- **function** (string) **(required)**: JavaScript function declaration invoked by the tool (e.g. `() => document.title` or `async ({localFile}) => ...`). Must return JSON-serializable data or ArrayBuffer/typed array (requires outputFile).
+- **localFilePath** (string) _(optional)_: Absolute path to one host file passed as {localFile} (<=10 MiB running, <=512 KiB paused). Rejects relative paths, ~, file://, globs, and directories; subject to --allowedRoots.
+- **mainWorld** (boolean) _(optional)_: Running mode only: false (default) uses isolated world; true uses page main world. Invalid while paused.
+- **outputFile** (string) _(optional)_: Local path to write exact JSON text or raw binary bytes instead of bounded inline output. Subject to --allowedRoots.
 
 ---
 
@@ -254,15 +254,15 @@ content is kept for human-readable compatibility.
 
 ### `take_screenshot`
 
-**Description:** Captures the visual state of the currently selected page. Use it to verify page layout, visible UI state, selector targets, in-page dialogs/modals, or the effect of a navigation/click; it is not a substitute for DOM values, network evidence, or script inspection. By default it returns the visible viewport, while fullPage=true captures the whole document; oversized captures may be saved as a temporary artifact instead of attached. Pass filePath for a reusable local artifact; existing files require confirmOverwrite=true and remain subject to --allowedRoots.
+**Description:** Captures a PNG or JPEG screenshot of the selected page viewport (or full scrollable document with fullPage=true). Attaches images under 2 MB inline; larger captures without filePath are written to a temporary file. Writing to filePath enforces --allowedRoots and requires confirmOverwrite=true for existing files.
 
 **Parameters:**
 
-- **confirmOverwrite** (boolean) _(optional)_: Must be true when filePath already exists. New files do not require confirmation.
-- **filePath** (string) _(optional)_: Optional absolute or working-directory-relative path for a reusable screenshot artifact. Omit it to attach the image directly. Subject to --allowedRoots when configured.
-- **format** (enum: "png", "jpeg") _(optional)_: Image format for the attachment or saved file. Defaults to png; use jpeg when smaller lossy output is preferred.
-- **fullPage** (boolean) _(optional)_: Capture the entire scrollable document when true; leave false or omit it for the currently visible viewport.
-- **quality** (number) _(optional)_: Compression quality for JPEG format (0-100). Higher values mean better quality but larger file sizes. Ignored for PNG format.
+- **confirmOverwrite** (boolean) _(optional)_: Must be true to overwrite an existing filePath. Invalid unless filePath is provided.
+- **filePath** (string) _(optional)_: Destination path (absolute or working-directory-relative; subject to --allowedRoots). Omit to attach inline.
+- **format** (enum: "png", "jpeg") _(optional)_: Image format (default: "png").
+- **fullPage** (boolean) _(optional)_: Capture the entire scrollable document when true; defaults to visible viewport.
+- **quality** (number) _(optional)_: JPEG compression quality (0-100). Only valid when format="jpeg".
 
 ---
 
@@ -281,17 +281,17 @@ content is kept for human-readable compatibility.
 
 ### `break_on_xhr`
 
-**Description:** Sets a URL-substring breakpoint for a future XHR/Fetch when runtime request arguments, local variables, or payload construction must be inspected. For an already captured request, call [`get_request_initiator`](#get_request_initiator) first because it is non-pausing; use this only when that evidence is insufficient. Set it before reproducing the user action—it does not inspect past traffic—then call [`get_paused_info`](#get_paused_info)/[`evaluate_script`](#evaluate_script) and finally [`step`](#step) or resume. The URL pattern identifies this breakpoint for [`list_breakpoints`](#list_breakpoints) and [`remove_breakpoint`](#remove_breakpoint)(action="remove_xhr").
+**Description:** Sets a CDP DOMDebugger XHR/Fetch breakpoint matching future requests whose URL contains the case-sensitive substring url (empty string matches all XHR/Fetch). Not retroactive; restored across navigation when possible.
 
 **Parameters:**
 
-- **url** (string) **(required)**: Case-sensitive URL substring matched against future XHR/Fetch requests. Prefer a narrow endpoint path from [`list_network_requests`](#list_network_requests); retain the exact string to remove the breakpoint later.
+- **url** (string) **(required)**: Case-sensitive URL substring matched against future XHR/Fetch requests (empty string matches all).
 
 ---
 
 ### `get_paused_info`
 
-**Description:** Inspects the current call stack, source locations, and selected call-frame scopes after a code/XHR breakpoint or explicit pause has stopped execution. It neither creates a pause nor resumes one. Returned frameIndex values and callFrameIds belong only to the current pause and expire after any [`step`](#step) or resume; use [`evaluate_script`](#evaluate_script) with frameIndex for a focused expression, then [`step`](#step) or [`pause_or_resume`](#pause_or_resume)(action="resume").
+**Description:** Returns current debugger pause state: {paused: false} while running, or pause reason, hit breakpoints, call stack (1-based line, 0-based column), and bounded non-global scope variables (up to 20 per scope, 200-char value preview) while paused. Read-only; frameIndex and callFrameId expire on [`step`](#step) or resume.
 
 **Parameters:**
 
@@ -303,7 +303,7 @@ content is kept for human-readable compatibility.
 
 ### `get_request_initiator`
 
-**Description:** Non-pausing first action for tracing which JavaScript initiated a retained HTTP request when CDP initiator evidence was active. Pass the reqid from [`list_network_requests`](#list_network_requests); because initiator capture starts lazily and is not retroactive, an older request may have no stack—in that case reproduce the action and inspect the new reqid, or set [`break_on_xhr`](#break_on_xhr) before reproduction when runtime values are required. If the captured stack identifies the code, inspect its URL/location with [`get_script_source`](#get_script_source). If arguments, locals, or a dynamically built payload are still needed, use [`break_on_xhr`](#break_on_xhr), reproduce, then call [`get_paused_info`](#get_paused_info) or [`evaluate_script`](#evaluate_script) before stepping or resuming. This tool only reads retained evidence and does not pause or reproduce the request.
+**Description:** Returns the retained CDP initiator and async call stack (1-based line, 0-based column) for one captured HTTP request by reqid. Read-only and non-pausing. Initiator capture starts lazily and is not retroactive; navigations or earlier requests may have no script stack.
 
 **Parameters:**
 
@@ -313,22 +313,22 @@ content is kept for human-readable compatibility.
 
 ### `get_script_source`
 
-**Description:** Reads a small source region around a search match, paused location, or known statement without executing or pausing the page. Select by URL when available because URL-backed scripts can be resolved again after navigation; use the debugger-context-scoped scriptId only for current inline/eval scripts. Use line ranges for normal source and offset/length for minified single-line bundles. For a whole, minified, or WASM source, use [`save_script_source`](#save_script_source); to observe runtime values next, call set_breakpoint_on_text against the original loaded source.
+**Description:** Reads bounded source text for one loaded script by url OR scriptId (mutually exclusive) without executing or pausing the page. Inline line/full reads truncate above 4000 characters; offset/length reads an explicit character slice. WASM scripts return byte length metadata only.
 
 **Parameters:**
 
-- **endLine** (integer) _(optional)_: Inclusive 1-based end line for a bounded multi-line snippet. Omit both line bounds and use offset/length for a minified single-line bundle.
-- **length** (integer) _(optional)_: Maximum characters to return from offset (default: 1000 when offset is provided). Invalid unless offset is provided.
-- **offset** (integer) _(optional)_: Zero-based character offset into the original source. Use for a bounded read of minified single-line code when line ranges would be too large.
-- **scriptId** (string) _(optional)_: Debugger-context-scoped script ID from [`list_scripts`](#list_scripts), [`search_in_sources`](#search_in_sources), or paused information. Required for unnamed inline/eval scripts, but invalid after reload, navigation, or debugger target/frame change; prefer url for external scripts.
-- **startLine** (integer) _(optional)_: Inclusive 1-based start line, typically copied from [`search_in_sources`](#search_in_sources) or paused information. Use with endLine for normal multi-line source.
-- **url** (string) _(optional)_: URL from [`list_scripts`](#list_scripts), [`search_in_sources`](#search_in_sources), or a call stack. Preferred stable selector for URL-backed scripts; resolution tries an exact match before a substring match, so provide enough of the URL to avoid ambiguity.
+- **endLine** (integer) _(optional)_: Inclusive 1-based end line (>= startLine). Mutually exclusive with offset/length.
+- **length** (integer) _(optional)_: Maximum characters to return from offset (default: 1000). Invalid unless offset is provided.
+- **offset** (integer) _(optional)_: Zero-based character offset into the original source. Mutually exclusive with startLine/endLine.
+- **scriptId** (string) _(optional)_: Context-scoped script ID (invalidated on navigation/target change). Mutually exclusive with url.
+- **startLine** (integer) _(optional)_: Inclusive 1-based start line. Mutually exclusive with offset/length.
+- **url** (string) _(optional)_: Script URL (exact match tried before substring match). Mutually exclusive with scriptId.
 
 ---
 
 ### `list_breakpoints`
 
-**Description:** Inspects code and XHR/Fetch breakpoints managed by this MCP session before reproducing an action or cleaning up debugger state. Returns current code breakpointIds and the exact XHR URL patterns needed by [`remove_breakpoint`](#remove_breakpoint); URL-backed definitions are restored after navigation when possible, but a rebuilt debugger session may assign new IDs. This does not show why or where execution is currently paused—use [`get_paused_info`](#get_paused_info) for the active call stack.
+**Description:** Lists active code and XHR/Fetch breakpoints managed by this MCP session (1-based line, 0-based column). Read-only. URL-backed and XHR breakpoints are restored across navigation when possible; scriptId-only breakpoints are not.
 
 **Parameters:**
 
@@ -350,11 +350,11 @@ content is kept for human-readable compatibility.
 
 ### `list_scripts`
 
-**Description:** Discovers JavaScript currently loaded in the selected debugger context—the main frame by default, or the frame chosen with [`select_frame`](#select_frame). Use [`select_frame`](#select_frame) first for iframe-specific source/debugger work. Includes external, inline, and eval scripts in that context; if you already know a function name, endpoint, or code literal, use [`search_in_sources`](#search_in_sources) instead. Each result includes a context-scoped scriptId that expires on reload, navigation, or debugger target change and, for external scripts, a URL that is the preferred selector for [`get_script_source`](#get_script_source) or [`save_script_source`](#save_script_source).
+**Description:** Lists JavaScript scripts currently loaded in the selected debugger context (external, inline, and eval). Read-only. Returned scriptIds expire on navigation or debugger target change.
 
 **Parameters:**
 
-- **filter** (string) _(optional)_: Case-insensitive URL substring used to narrow external scripts. It does not search source text or match unnamed inline/eval scripts; use [`search_in_sources`](#search_in_sources) for code-content queries.
+- **filter** (string) _(optional)_: Case-insensitive URL substring filter. Matches external script URLs only; excludes unnamed inline/eval scripts.
 - **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
 - **pageSize** (integer) _(optional)_: Maximum items per page. Defaults to 20.
 
@@ -362,23 +362,23 @@ content is kept for human-readable compatibility.
 
 ### `pause_or_resume`
 
-**Description:** Explicitly requests an immediate pause or resumes an existing paused execution; it never toggles implicitly. Use a code breakpoint or [`break_on_xhr`](#break_on_xhr) instead when a specific statement/request should stop, and use [`get_paused_info`](#get_paused_info) before resuming if evidence must be collected. Resuming invalidates current callFrameIds and frame indices.
+**Description:** Explicitly requests a pause (while running) or resumes execution (while paused); fails with CONFLICT if already in the target state. Resuming invalidates current callFrameIds and frame indices.
 
 **Parameters:**
 
-- **action** (enum: "pause", "resume") **(required)**: Use "pause" only while running, or "resume" only after a breakpoint/manual pause. Resume after [`get_paused_info`](#get_paused_info)/[`evaluate_script`](#evaluate_script)/[`step`](#step) inspection is complete.
+- **action** (enum: "pause", "resume") **(required)**: "pause" while running, or "resume" while paused.
 
 ---
 
 ### `remove_breakpoint`
 
-**Description:** Removes a known code breakpoint, XHR/Fetch breakpoint, or every MCP-managed breakpoint after explicit confirmation. Use breakpointId from set_breakpoint_on_text/[`list_breakpoints`](#list_breakpoints) for remove_code, or reuse the exact URL pattern from [`break_on_xhr`](#break_on_xhr)/[`list_breakpoints`](#list_breakpoints) for remove_xhr. Removal does not resume an already paused page; call [`pause_or_resume`](#pause_or_resume)(action="resume") separately after inspection.
+**Description:** Removes one code breakpoint (action="remove_code" + breakpointId), one XHR breakpoint (action="remove_xhr" + url), or all MCP-managed breakpoints (action="remove_all"). Does not resume paused execution.
 
 **Parameters:**
 
 - **action** (enum: "remove_code", "remove_xhr", "remove_all") **(required)**: Required removal mode: remove_code needs breakpointId, remove_xhr needs url, and remove_all removes both kinds.
-- **breakpointId** (string) _(optional)_: Current breakpoint ID returned by set_breakpoint_on_text or [`list_breakpoints`](#list_breakpoints). Used only with action="remove_code"; list again after a debugger/page-session rebuild because restoration may assign a new ID.
-- **url** (string) _(optional)_: Exact URL substring pattern previously passed to [`break_on_xhr`](#break_on_xhr) or returned by [`list_breakpoints`](#list_breakpoints) (may be empty string if set with ""). Used only with action="remove_xhr".
+- **breakpointId** (string) _(optional)_: Breakpoint ID from [`set_breakpoint`](#set_breakpoint) or [`list_breakpoints`](#list_breakpoints). Valid only with action="remove_code"; IDs may change after a debugger session rebuild.
+- **url** (string) _(optional)_: Exact URL substring pattern passed to [`break_on_xhr`](#break_on_xhr) (may be empty string if set with ""). Valid only with action="remove_xhr".
 
 ---
 
@@ -395,31 +395,31 @@ content is kept for human-readable compatibility.
 
 ### `save_script_source`
 
-**Description:** Saves one complete JavaScript or WASM source for local inspection when an inline snippet is insufficient, especially for large or minified bundles. Prefer [`get_script_source`](#get_script_source) for a small known region and [`search_in_sources`](#search_in_sources) to locate text across loaded scripts first. With format=true, destinations using a supported JavaScript/TypeScript extension are formatted by default; other extensions preserve raw source, and formatted line numbers may differ from the live page. Use distinctive text plus the original URL with set_breakpoint_on_text for runtime debugging. The returned filename is the resolved local path, while scriptId remains scoped to the current debugger context.
+**Description:** Writes one complete JavaScript or WebAssembly script to a local file by url OR scriptId (mutually exclusive). Subject to --allowedRoots and requires confirmOverwrite=true for existing files. With format=true and a JS/TS file extension, Prettier reformats output (formatted line numbers will differ from live debugger locations).
 
 **Parameters:**
 
-- **confirmOverwrite** (boolean) _(optional)_: Set true only to authorize replacing an existing filePath. A new file does not require overwrite confirmation.
-- **filePath** (string) **(required)**: Destination path for the complete source, absolute or relative to the server working directory and subject to --allowedRoots. A JavaScript/TypeScript extension enables formatting; use .wasm for bytecode or another extension to preserve raw text.
-- **format** (boolean) _(optional)_: Format supported JavaScript/TypeScript extensions for readability (default: true). Set false when exact source bytes or original line layout matter; formatted line numbers cannot be used as live breakpoint locations.
-- **scriptId** (string) _(optional)_: Debugger-context-scoped script ID from [`list_scripts`](#list_scripts) or [`search_in_sources`](#search_in_sources). Use for unnamed inline/eval scripts; it becomes invalid after reload, navigation, or debugger target/frame change.
-- **url** (string) _(optional)_: URL from [`list_scripts`](#list_scripts), [`search_in_sources`](#search_in_sources), or a call stack. Preferred over scriptId because it can be resolved again after navigation; exact match is tried before substring match.
+- **confirmOverwrite** (boolean) _(optional)_: Must be true to overwrite an existing filePath. New files do not require confirmation.
+- **filePath** (string) **(required)**: Destination path (absolute or working-directory-relative; subject to --allowedRoots).
+- **format** (boolean) _(optional)_: Format JS/TS extensions with Prettier (default: true). Formatted line numbers do not match live page locations.
+- **scriptId** (string) _(optional)_: Context-scoped script ID (invalidated on navigation/target change). Mutually exclusive with url.
+- **url** (string) _(optional)_: Script URL (exact match tried before substring match). Mutually exclusive with scriptId.
 
 ---
 
 ### `search_in_sources`
 
-**Description:** Finds a known function name, endpoint, string literal, token, or code pattern in JavaScript loaded by the selected debugger context—the main frame by default, or the frame chosen with [`select_frame`](#select_frame). It searches external, inline/eval, and minified sources in that context without executing or pausing the page, returning 1-based lines plus context-scoped scriptIds; URLs are the preferred selectors for URL-backed matches. Use [`select_frame`](#select_frame) first for iframe-specific source work, [`get_script_source`](#get_script_source) for nearby context, [`save_script_source`](#save_script_source) for a whole bundle, or set_breakpoint_on_text when runtime values are needed. For a known captured request, prefer [`get_request_initiator`](#get_request_initiator) before a broad source search.
+**Description:** Searches loaded external, inline, eval, and minified scripts in the selected debugger context for text or regex without executing or pausing the page. Read-only. Returns 1-based line numbers, centered line previews, and context-scoped scriptIds.
 
 **Parameters:**
 
-- **caseSensitive** (boolean) _(optional)_: Match case exactly when true. Leave false for discovery; set true when choosing exact code text for a breakpoint.
-- **excludeMinified** (boolean) _(optional)_: Skip sources with very long lines when true. Keep the default false for reverse engineering because relevant code often exists only in compressed bundles.
-- **isRegex** (boolean) _(optional)_: Interpret query as a regular expression when true. Leave false for literal endpoint, token, and code-text searches.
+- **caseSensitive** (boolean) _(optional)_: Case-sensitive match when true (default: false).
+- **excludeMinified** (boolean) _(optional)_: Skip lines longer than 10,000 characters when true (default: false).
+- **isRegex** (boolean) _(optional)_: Treat query as a regular expression when true (default: false).
 - **maxLineLength** (integer) _(optional)_: Maximum characters in each matched-line preview (default: 150).
 - **maxResults** (integer) _(optional)_: Maximum matches to return (default: 30).
-- **query** (string) **(required)**: Source text to locate, or a regular-expression pattern when isRegex=true. Prefer a distinctive function name, endpoint, property, or literal that can also anchor set_breakpoint_on_text.
-- **urlFilter** (string) _(optional)_: Case-insensitive script-URL substring used to narrow matches to a known bundle or domain. It excludes unnamed inline/eval scripts.
+- **query** (string) **(required)**: Literal text to match, or a regular-expression pattern when isRegex=true.
+- **urlFilter** (string) _(optional)_: Case-insensitive script-URL substring filter. Excludes unnamed inline/eval scripts.
 
 ---
 
@@ -442,11 +442,11 @@ content is kept for human-readable compatibility.
 
 ### `step`
 
-**Description:** Advances JavaScript execution by one debugger operation from an existing pause and returns the next stopped call frame with concise source context. Use after [`get_paused_info`](#get_paused_info) or [`evaluate_script`](#evaluate_script) when control flow still needs tracing; it cannot start from running execution. Each advance invalidates prior callFrameIds, so inspect the new pause again as needed, then use [`pause_or_resume`](#pause_or_resume)(action="resume") to finish.
+**Description:** Advances paused JavaScript execution by one debugger [`step`](#step) (over, into, or out) and returns the new top call frame (1-based line, 0-based column), argument preview, and 200-char source snippet. Fails with PRECONDITION_FAILED if not paused; invalidates prior callFrameIds.
 
 **Parameters:**
 
-- **direction** (enum: "over", "into", "out") **(required)**: Choose "over" for the next statement without entering calls, "into" to follow a call, or "out" to continue until the current function returns.
+- **direction** (enum: "over", "into", "out") **(required)**: "over" (next statement), "into" (enter call), or "out" (return from current function).
 
 ---
 

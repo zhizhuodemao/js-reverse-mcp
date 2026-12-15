@@ -24,7 +24,7 @@ import {
 export const removeBreakpoint = defineTool({
   name: 'remove_breakpoint',
   description:
-    'Removes a known code breakpoint, XHR/Fetch breakpoint, or every MCP-managed breakpoint after explicit confirmation. Use breakpointId from set_breakpoint_on_text/list_breakpoints for remove_code, or reuse the exact URL pattern from break_on_xhr/list_breakpoints for remove_xhr. Removal does not resume an already paused page; call pause_or_resume(action="resume") separately after inspection.',
+    'Removes one code breakpoint (action="remove_code" + breakpointId), one XHR breakpoint (action="remove_xhr" + url), or all MCP-managed breakpoints (action="remove_all"). Does not resume paused execution.',
   annotations: {
     title: 'Remove Breakpoint',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -47,13 +47,13 @@ export const removeBreakpoint = defineTool({
       .string()
       .optional()
       .describe(
-        'Current breakpoint ID returned by set_breakpoint_on_text or list_breakpoints. Used only with action="remove_code"; list again after a debugger/page-session rebuild because restoration may assign a new ID.',
+        'Breakpoint ID from set_breakpoint or list_breakpoints. Valid only with action="remove_code"; IDs may change after a debugger session rebuild.',
       ),
     url: zod
       .string()
       .optional()
       .describe(
-        'Exact URL substring pattern previously passed to break_on_xhr or returned by list_breakpoints (may be empty string if set with ""). Used only with action="remove_xhr".',
+        'Exact URL substring pattern passed to break_on_xhr (may be empty string if set with ""). Valid only with action="remove_xhr".',
       ),
   },
   handler: async (request, response, context) => {
@@ -146,9 +146,7 @@ export const removeBreakpoint = defineTool({
       }
 
       if (debugger_.isPaused()) {
-        response.appendResponseLine(
-          'Execution is still paused. Use pause_or_resume(action="resume") when you are ready to continue.',
-        );
+        response.appendResponseLine('Execution remains paused.');
       }
     } catch (error) {
       throwToolFailure('CDP_ERROR', 'Breakpoint removal failed', error);
@@ -162,7 +160,7 @@ export const removeBreakpoint = defineTool({
 export const listBreakpoints = defineTool({
   name: 'list_breakpoints',
   description:
-    'Inspects code and XHR/Fetch breakpoints managed by this MCP session before reproducing an action or cleaning up debugger state. Returns current code breakpointIds and the exact XHR URL patterns needed by remove_breakpoint; URL-backed definitions are restored after navigation when possible, but a rebuilt debugger session may assign new IDs. This does not show why or where execution is currently paused—use get_paused_info for the active call stack.',
+    'Lists active code and XHR/Fetch breakpoints managed by this MCP session (1-based line, 0-based column). Read-only. URL-backed and XHR breakpoints are restored across navigation when possible; scriptId-only breakpoints are not.',
   annotations: {
     title: 'List Breakpoints',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -561,7 +559,7 @@ export const setBreakpoint = defineTool({
 export const breakOnXhr = defineTool({
   name: 'break_on_xhr',
   description:
-    'Sets a URL-substring breakpoint for a future XHR/Fetch when runtime request arguments, local variables, or payload construction must be inspected. For an already captured request, call get_request_initiator first because it is non-pausing; use this only when that evidence is insufficient. Set it before reproducing the user action—it does not inspect past traffic—then call get_paused_info/evaluate_script and finally step or resume. The URL pattern identifies this breakpoint for list_breakpoints and remove_breakpoint(action="remove_xhr").',
+    'Sets a CDP DOMDebugger XHR/Fetch breakpoint matching future requests whose URL contains the case-sensitive substring url (empty string matches all XHR/Fetch). Not retroactive; restored across navigation when possible.',
   annotations: {
     title: 'Break on XHR',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -576,7 +574,7 @@ export const breakOnXhr = defineTool({
     url: zod
       .string()
       .describe(
-        'Case-sensitive URL substring matched against future XHR/Fetch requests. Prefer a narrow endpoint path from list_network_requests; retain the exact string to remove the breakpoint later.',
+        'Case-sensitive URL substring matched against future XHR/Fetch requests (empty string matches all).',
       ),
   },
   handler: async (request, response, context) => {

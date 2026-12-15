@@ -159,7 +159,8 @@ export const selectPage = defineTool({
 
 export const newPage = defineTool({
   name: 'new_page',
-  description: `Opens a separate browser page for a URL, reusing an existing about:blank startup tab when available. Use this when the task needs another tab or should preserve the currently selected page; use navigate_page to change the URL in the existing selected page instead. It waits for DOMContentLoaded, not every background resource, and then makes the opened page the target for later tools. It preserves cookies, storage, cache, and other browser state; use clear_site_data separately when a clean replay is required.`,
+  description:
+    'Opens a URL in a new browser page (reusing an existing about:blank tab if present) and selects it. Waits for DOMContentLoaded only; preserves cookies, storage, and cache.',
   annotations: {
     title: 'New Page',
     category: ToolCategory.NAVIGATION,
@@ -167,11 +168,7 @@ export const newPage = defineTool({
   },
   outputSchema: PAGES_SNAPSHOT_OUTPUT_SCHEMA,
   schema: {
-    url: zod
-      .string()
-      .describe(
-        'Absolute URL to load in a separate or reusable blank page. Use navigate_page instead when the current selected page should be reused.',
-      ),
+    url: zod.string().describe('Absolute URL to load.'),
     referer: zod
       .string()
       .optional()
@@ -210,7 +207,8 @@ export const newPage = defineTool({
 
 export const navigatePage = defineTool({
   name: 'navigate_page',
-  description: `Navigates, reloads, or moves through history in the currently selected page. Use it to reproduce requests, trigger configured breakpoints, refresh scripts, or continue a workflow in the same tab; use new_page when a separate tab is required. It does not clear cookies, storage, cache, or site data, so call clear_site_data first only when a clean replay is intended. It waits for DOMContentLoaded rather than every background resource; if a breakpoint pauses loading, use get_paused_info and then pause_or_resume(action="resume"). Navigation invalidates old script IDs, while tracked URL and XHR/Fetch breakpoints are restored when possible.`,
+  description:
+    'Navigates, reloads, or moves history in the selected page. Waits for DOMContentLoaded only and returns early if execution pauses at a breakpoint. Does not clear cookies, storage, or cache. Invalidates previous scriptIds; URL and XHR breakpoints are restored when possible.',
   annotations: {
     title: 'Navigate Page',
     category: ToolCategory.NAVIGATION,
@@ -222,19 +220,19 @@ export const navigatePage = defineTool({
       .enum(['url', 'back', 'forward', 'reload'])
       .optional()
       .describe(
-        'Navigation action for the selected page: url, back, forward, or reload. Use type=url together with url; omit type only when url is provided.',
+        'Navigation action: url, back, forward, or reload. Defaults to "url" when url is provided.',
       ),
     url: zod
       .string()
       .optional()
       .describe(
-        'Target URL for type=url. Do not pass it for back, forward, or reload.',
+        'Target URL. Required for type="url"; invalid for back, forward, or reload.',
       ),
     referer: zod
       .string()
       .optional()
       .describe(
-        'Optional Referer header value for type=url. Omit to send no spoofed Referer. Invalid for back, forward, or reload.',
+        'Optional Referer header value for type="url". Invalid for back, forward, or reload.',
       ),
     ...timeoutSchema,
   },
@@ -317,18 +315,17 @@ export const navigatePage = defineTool({
                   ? {referer: request.params.referer}
                   : {}),
               }),
-            onCompleteLine: () => `Successfully navigated to ${targetUrl}.`,
-            pausedLine: `Navigation to ${targetUrl} started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.`,
+            onCompleteLine: () => `Navigated to ${targetUrl}.`,
+            pausedLine: `Navigation to ${targetUrl} started; execution is paused at a breakpoint.`,
           };
         }
         case 'back':
           return {
             execute: () =>
               page.goBack({...options, waitUntil: 'domcontentloaded'}),
-            onCompleteLine: () =>
-              `Successfully navigated back to ${page.url()}.`,
+            onCompleteLine: () => `Navigated back to ${page.url()}.`,
             pausedLine:
-              'Navigation back started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.',
+              'Navigation back started; execution is paused at a breakpoint.',
             emptyHistoryError:
               'The page has no previous history entry to navigate to.',
           };
@@ -336,10 +333,9 @@ export const navigatePage = defineTool({
           return {
             execute: () =>
               page.goForward({...options, waitUntil: 'domcontentloaded'}),
-            onCompleteLine: () =>
-              `Successfully navigated forward to ${page.url()}.`,
+            onCompleteLine: () => `Navigated forward to ${page.url()}.`,
             pausedLine:
-              'Navigation forward started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.',
+              'Navigation forward started; execution is paused at a breakpoint.',
             emptyHistoryError:
               'The page has no next history entry to navigate to.',
           };
@@ -347,9 +343,9 @@ export const navigatePage = defineTool({
           return {
             execute: () =>
               page.reload({...options, waitUntil: 'domcontentloaded'}),
-            onCompleteLine: () => 'Successfully reloaded the page.',
+            onCompleteLine: () => 'Reloaded the page.',
             pausedLine:
-              'Page reload started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.',
+              'Page reload started; execution is paused at a breakpoint.',
           };
       }
     })();
@@ -372,7 +368,7 @@ export const navigatePage = defineTool({
       navigationCompleted = true;
       response.appendResponseLine(navSpec.onCompleteLine());
       response.appendResponseLine(
-        'Note: Any previously obtained script IDs are now invalid. Use script URLs instead.',
+        'Previously obtained script IDs are now invalid.',
       );
     } else if (result.status === 'paused' || debugger_.isPaused()) {
       response.appendResponseLine(navSpec.pausedLine);

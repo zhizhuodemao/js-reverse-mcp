@@ -160,8 +160,8 @@ Anti-detection is one of js-reverse-mcp's supporting capabilities. The wrapper i
 
 Other navigation-level safeguards (both modes):
 
-- **Silent CDP navigation** — page-load tools never call `Network.enable` / `Debugger.enable`, request collection is purely Playwright-level until a tool explicitly needs CDP
-- **Google referer** — `new_page` sends `referer: https://www.google.com/` by default
+- **Silent CDP navigation** — page-load tools, frame listing/selection, and ordinary `evaluate_script` calls never activate `Debugger.enable`; request collection stays Playwright-level until a tool explicitly needs CDP
+- **Explicit referer** — `new_page` and `navigate_page` do not inject a hidden referer; pass `referer` explicitly when needed
 - **Real OS viewport** — Playwright's fake 1280×720 viewport is disabled; the browser shows your real screen size
 
 When to enable `--cloak`: only for sites that block you on fingerprint despite all of the above. See [docs/cloak.en.md](docs/cloak.en.md) for the full guide and tradeoffs.
@@ -170,56 +170,65 @@ When to enable `--cloak`: only for sites that block you on fingerprint despite a
 
 ### Page & Navigation
 
-| Tool              | Description                                                   |
-| ----------------- | ------------------------------------------------------------- |
-| `select_page`     | List open pages, or select one by index as debugging context  |
-| `new_page`        | Create a new page and navigate to URL                         |
-| `navigate_page`   | Navigate, go back, forward, or reload                         |
-| `select_frame`    | List all frames (iframes), or select one as execution context |
-| `click_element`   | Strictly resolve and click one visible element                |
-| `take_screenshot` | Take a page screenshot                                        |
+| Tool              | Description                                                            |
+| ----------------- | ---------------------------------------------------------------------- |
+| `list_pages`      | List open browser pages with snapshot indices (read-only)              |
+| `select_page`     | Select an open page by index as the target for subsequent tools        |
+| `new_page`        | Open a URL in a new page (or reusable `about:blank`) and select it     |
+| `navigate_page`   | Navigate, go back, forward, or reload the selected page                |
+| `list_frames`     | List frames (main frame and iframes) with snapshot indices (read-only) |
+| `select_frame`    | Select a frame by index within the selected page                       |
+| `click_element`   | Strictly resolve and dispatch a real CDP click on one visible element  |
+| `take_screenshot` | Capture a viewport or full-page screenshot (inline attachment or file) |
 
 ### Script Analysis
 
-| Tool                 | Description                                                             |
-| -------------------- | ----------------------------------------------------------------------- |
-| `list_scripts`       | List all JavaScript scripts loaded in the page                          |
-| `get_script_source`  | Get script source snippet by line range or character offset             |
-| `save_script_source` | Save full script source to a local file (for large/minified/WASM files) |
-| `search_in_sources`  | Search for strings or regex patterns across all scripts                 |
+| Tool                 | Description                                                                 |
+| -------------------- | --------------------------------------------------------------------------- |
+| `list_scripts`       | List JavaScript scripts loaded in the selected debugger context (read-only) |
+| `get_script_source`  | Read bounded source by line range or character offset (read-only)           |
+| `save_script_source` | Save full JavaScript or WASM source to a local file                         |
+| `search_in_sources`  | Search strings or regex across loaded scripts (read-only)                   |
 
-### Breakpoint & Execution Control
+### Breakpoints, Init Scripts & Execution Control
 
-| Tool                     | Description                                                      |
-| ------------------------ | ---------------------------------------------------------------- |
-| `set_breakpoint_on_text` | Set breakpoint by searching code text (works with minified code) |
-| `break_on_xhr`           | Set XHR/Fetch breakpoint by URL pattern                          |
-| `remove_breakpoint`      | Remove breakpoint(s) with an explicit action and confirmation    |
-| `list_breakpoints`       | List all active breakpoints                                      |
-| `get_paused_info`        | Get paused state, call stack and scope variables                 |
-| `pause_or_resume`        | Explicitly pause or resume execution                             |
-| `step`                   | Step over, into, or out with source context in response          |
+| Tool                 | Description                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------ |
+| `set_breakpoint`     | Set a breakpoint by URL coords, `scriptId` coords (inline/eval), or text             |
+| `break_on_xhr`       | Set an XHR/Fetch breakpoint by URL substring                                         |
+| `remove_breakpoint`  | Remove one code breakpoint, one XHR breakpoint, or all breakpoints                   |
+| `list_breakpoints`   | List active code and XHR/Fetch breakpoints (read-only)                               |
+| `add_init_script`    | Register a main-world pre-load script for future navigations of the selected page    |
+| `list_init_scripts`  | List active pre-load init scripts on the selected page (read-only)                   |
+| `remove_init_script` | Remove one init script by ID or all on the selected page                             |
+| `get_paused_info`    | Read pause state (`paused: false` while running), call stack, and scopes (read-only) |
+| `pause_or_resume`    | Explicitly pause or resume execution                                                 |
+| `step`               | Step `over`, `into`, or `out` and return frame location, args, and snippet           |
 
 ### Network & WebSocket
 
-| Tool                     | Description                                                                    |
-| ------------------------ | ------------------------------------------------------------------------------ |
-| `list_network_requests`  | List requests, inspect one request, or export raw headers/body/query material  |
-| `clear_network_requests` | Clear the selected page's collected requests and body cache after confirmation |
-| `get_request_initiator`  | Get JavaScript call stack for a network request                                |
-| `get_websocket_messages` | List WebSocket connections, analyze messages, or get message details           |
+| Tool                         | Description                                                                             |
+| ---------------------------- | --------------------------------------------------------------------------------------- |
+| `list_network_requests`      | Filter captured HTTP(S) requests or trace `Set-Cookie` by `cookieName` (read-only)      |
+| `get_network_request`        | Read bounded inline details for one `reqid` (read-only)                                 |
+| `save_network_request`       | Export exact unredacted headers/body/query data for one `reqid` to a local file         |
+| `clear_network_requests`     | Clear the selected page's in-memory request queue, body cache, and initiator map        |
+| `get_request_initiator`      | Get the JavaScript call stack that initiated one `reqid` (read-only)                    |
+| `list_websocket_connections` | List captured WebSocket connections for the selected page (read-only)                   |
+| `get_websocket_messages`     | Read retained frames, single-frame detail, or pattern groups for one `wsid` (read-only) |
 
 ### Browser State
 
-| Tool              | Description                                                                                            |
-| ----------------- | ------------------------------------------------------------------------------------------------------ |
-| `clear_site_data` | Clear current-site cookies, origin storage, and sessionStorage; optionally clear the global HTTP cache |
+| Tool              | Description                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------- |
+| `list_cookies`    | List effective cookies for the selected page's HTTP(S) frames including `HttpOnly`/`Secure` (read-only) |
+| `clear_site_data` | Clear current-site cookies, origin storage, and sessionStorage; optionally clear the global HTTP cache  |
 
-### Inspection
+### Runtime Evaluation
 
-| Tool              | Description                                                                                                 |
-| ----------------- | ----------------------------------------------------------------------------------------------------------- |
-| `evaluate_script` | Execute JavaScript in page or paused context, with main-world mode, result export, and one local input file |
+| Tool              | Description                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------- |
+| `evaluate_script` | Evaluate JavaScript in running (isolated/main world) or paused call-frame context, with file export/input |
 
 ## Usage Examples
 
@@ -264,16 +273,16 @@ Navigation intentionally stays CDP-silent during the first page load. The recomm
 2. Call list_network_requests to activate collectors
 3. Reload with navigate_page(type="reload")
 4. Call list_network_requests again to inspect the complete request list
-5. Export key reqids with outputFile when exact material is needed
+5. Inspect a key reqid with get_network_request or export exact data with save_network_request
 ```
 
 ### Cookie / Risk-Control Replay Flow
 
 ```
-1. Run clear_site_data(confirm=true) to reset current-site state
+1. Inspect effective cookies (including HttpOnly) with list_cookies, or reset site state with clear_site_data
 2. Reload with navigate_page(type="reload")
 3. Use list_network_requests to find cookie-setting or sensor-submitting requests
-4. Export requestBody / responseHeaders / responseBody
+4. Export requestBody / responseHeaders / responseBody via save_network_request
 5. Use evaluate_script + localFilePath to recompute or verify in page context
 ```
 

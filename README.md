@@ -160,8 +160,8 @@ npm run build
 
 另外几个导航级措施（两种模式都生效）：
 
-- **CDP 静默导航** —— 页面加载时不激活 `Network.enable` / `Debugger.enable`，请求收集只走 Playwright 监听器，直到某个工具显式需要 CDP 才激活
-- **Google Referer** —— `new_page` 默认带 `referer: https://www.google.com/`
+- **CDP 静默导航** —— 页面加载、frame 列表/切换和普通 `evaluate_script` 都不激活 `Debugger.enable`；请求收集默认走 Playwright 监听器，直到工具显式需要 CDP 才按需激活
+- **显式 Referer** —— `new_page` / `navigate_page` 不再隐式伪造 Referer，需要时可通过可选 `referer` 参数显式指定
 - **真实视口** —— 关掉 Playwright 默认的 1280×720 假视口，浏览器展示真实屏幕尺寸
 
 **何时开 `--cloak`**：只在以上还不够、被站点指纹拦截时才用。详见 [docs/cloak.md](docs/cloak.md)。
@@ -170,56 +170,65 @@ npm run build
 
 ### 页面与导航
 
-| 工具              | 描述                                       |
-| ----------------- | ------------------------------------------ |
-| `select_page`     | 列出打开的页面，或按索引选择调试上下文     |
-| `new_page`        | 创建新页面并导航到 URL                     |
-| `navigate_page`   | 导航、后退、前进或刷新页面                 |
-| `select_frame`    | 列出所有 frame（iframe），或选择执行上下文 |
-| `click_element`   | 严格匹配并点击当前 frame 中的单个可见元素  |
-| `take_screenshot` | 截取页面截图                               |
+| 工具              | 描述                                           |
+| ----------------- | ---------------------------------------------- |
+| `list_pages`      | 列出打开的页面及其快照索引（只读）             |
+| `select_page`     | 按索引选择活动页面作为后续工具的目标           |
+| `new_page`        | 创建新页面（或复用 `about:blank`）并导航       |
+| `navigate_page`   | 在当前页面导航、后退、前进或刷新               |
+| `list_frames`     | 列出当前页面所有 frame/iframe 及其索引（只读） |
+| `select_frame`    | 按索引选择当前页面中的执行 frame               |
+| `click_element`   | 严格匹配并派发真实 CDP 点击到单个可见元素      |
+| `take_screenshot` | 截取视口或整页截图（内联返回或落盘）           |
 
 ### 脚本分析
 
-| 工具                 | 描述                                                   |
-| -------------------- | ------------------------------------------------------ |
-| `list_scripts`       | 列出页面中所有加载的 JavaScript 脚本                   |
-| `get_script_source`  | 获取脚本源码片段，支持行范围或字符偏移                 |
-| `save_script_source` | 保存完整脚本源码到本地文件（适用于大型/压缩/WASM文件） |
-| `search_in_sources`  | 在所有脚本中搜索字符串或正则表达式                     |
+| 工具                 | 描述                                                 |
+| -------------------- | ---------------------------------------------------- |
+| `list_scripts`       | 列出当前调试上下文加载的所有 JavaScript 脚本（只读） |
+| `get_script_source`  | 按行范围或字符偏移读取脚本源码（有界只读）           |
+| `save_script_source` | 保存完整脚本或 WASM 二进制到本地文件                 |
+| `search_in_sources`  | 在已加载脚本中按字面量或正则检索代码（只读）         |
 
-### 断点与执行控制
+### 断点、预注入与执行控制
 
-| 工具                     | 描述                                            |
-| ------------------------ | ----------------------------------------------- |
-| `set_breakpoint_on_text` | 通过搜索代码文本自动设置断点（适用于压缩代码）  |
-| `break_on_xhr`           | 按 URL 模式设置 XHR/Fetch 断点                  |
-| `remove_breakpoint`      | 用显式 action 按 ID、URL 或全部移除断点         |
-| `list_breakpoints`       | 列出所有活动断点                                |
-| `get_paused_info`        | 获取暂停状态、调用栈和作用域变量                |
-| `pause_or_resume`        | 用显式 action 暂停或恢复执行                    |
-| `step`                   | 单步调试（over/into/out），返回位置和源码上下文 |
+| 工具                 | 描述                                                           |
+| -------------------- | -------------------------------------------------------------- |
+| `set_breakpoint`     | 按 URL 坐标、`scriptId` 坐标（支持 inline/eval）或文本设置断点 |
+| `break_on_xhr`       | 按 URL 子串设置 XHR/Fetch 断点                                 |
+| `remove_breakpoint`  | 按显式 action 移除单个代码断点、单个 XHR 断点或全部断点        |
+| `list_breakpoints`   | 列出所有活动代码断点与 XHR 断点（只读）                        |
+| `add_init_script`    | 注册当前页文档加载前主世界预注入脚本（后续导航/刷新生效）      |
+| `list_init_scripts`  | 列出当前页已注册的预注入脚本（只读）                           |
+| `remove_init_script` | 按 ID 或 `all=true` 移除当前页预注入脚本                       |
+| `get_paused_info`    | 查询当前暂停态（未暂停返回 `paused: false`）、调用栈与作用域   |
+| `pause_or_resume`    | 用显式 action 暂停或恢复执行                                   |
+| `step`               | 单步调试（`over`/`into`/`out`），返回位置、参数与源码片段      |
 
 ### 网络与 WebSocket
 
-| 工具                     | 描述                                                        |
-| ------------------------ | ----------------------------------------------------------- |
-| `list_network_requests`  | 列出网络请求、查看详情，或导出 header/body/query 等原始材料 |
-| `clear_network_requests` | 显式确认后清空当前页面已收集的请求和 body cache             |
-| `get_request_initiator`  | 获取网络请求的 JavaScript 调用栈                            |
-| `get_websocket_messages` | 列出 WebSocket 连接、分析消息模式或获取消息详情             |
+| 工具                         | 描述                                                                   |
+| ---------------------------- | ---------------------------------------------------------------------- |
+| `list_network_requests`      | 过滤列出已捕获 HTTP(S) 请求或按 `cookieName` 追踪 `Set-Cookie`（只读） |
+| `get_network_request`        | 按 `reqid` 读取单条请求的有界详情（只读）                              |
+| `save_network_request`       | 按 `reqid` 导出完整无截断的 headers/body/query 到本地文件              |
+| `clear_network_requests`     | 清空当前页内存中的请求队列、body cache 与 initiator 映射               |
+| `get_request_initiator`      | 按 `reqid` 获取触发请求的 JavaScript 调用栈（只读）                    |
+| `list_websocket_connections` | 列出当前页已捕获的 WebSocket 连接（只读）                              |
+| `get_websocket_messages`     | 按 `wsid` 读取 WebSocket 帧列表、单帧详情或载荷模式聚类（只读）        |
 
 ### 浏览器状态
 
 | 工具              | 描述                                                                                      |
 | ----------------- | ----------------------------------------------------------------------------------------- |
+| `list_cookies`    | 读取当前页 HTTP(S) frames 生效的完整 Cookie，含 `HttpOnly`/`Secure`/`SameSite`（只读）    |
 | `clear_site_data` | 清理当前站点相关 cookies、origin storage 和 sessionStorage；可显式选择清理全局 HTTP cache |
 
-### 检查工具
+### 运行时求值
 
-| 工具              | 描述                                                                          |
-| ----------------- | ----------------------------------------------------------------------------- |
-| `evaluate_script` | 在页面或断点上下文执行 JavaScript，支持主世界、保存结果和读取一个本地输入文件 |
+| 工具              | 描述                                                                       |
+| ----------------- | -------------------------------------------------------------------------- |
+| `evaluate_script` | 在运行态（隔离/主世界）或暂停调用帧执行 JavaScript，支持落盘与本地输入文件 |
 
 ## 使用示例
 
@@ -264,16 +273,16 @@ npm run build
 2. 调用 list_network_requests 激活 collectors
 3. navigate_page(type="reload") 刷新页面
 4. 再次 list_network_requests 查看完整请求
-5. 对关键 reqid 使用 outputFile 导出原始材料
+5. 对关键 reqid 使用 get_network_request 查看详情或 save_network_request 导出原始材料
 ```
 
 ### Cookie / 风控重放流程
 
 ```
-1. clear_site_data(confirm=true) 清理当前站点状态
+1. list_cookies 查看当前生效 Cookie（含 HttpOnly），或 clear_site_data 清理当前站点状态
 2. navigate_page(type="reload") 重新触发初始化
 3. list_network_requests 找到设置 cookie 或提交 sensor 的请求
-4. 导出 requestBody / responseHeaders / responseBody
+4. save_network_request 导出 requestBody / responseHeaders / responseBody
 5. 用 evaluate_script + localFilePath 在页面上下文中复算或验证
 ```
 
