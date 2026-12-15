@@ -9,6 +9,7 @@ import {
   formatGroupMessages,
   formatRecentMessages,
   formatTrafficSummary,
+  formatWebSocketConnectionShort,
   formatWebSocketFrameDetail,
 } from '../formatters/websocketFormatter.js';
 import {zod} from '../third_party/index.js';
@@ -125,11 +126,75 @@ export const getWebSocketMessages = defineTool({
   handler: async (request, response, context) => {
     // Mode: List connections (no wsid)
     if (request.params.wsid === undefined) {
-      response.setIncludeWebSocketConnections(true, {
-        pageSize: request.params.pageSize,
+      let connections = context.getWebSocketConnections(
+        request.params.includePreservedConnections,
+      );
+      if (request.params.urlFilter) {
+        const filterPattern = request.params.urlFilter.toLowerCase();
+        connections = connections.filter(ws =>
+          ws.connection.url.toLowerCase().includes(filterPattern),
+        );
+      }
+
+      const pageSize = request.params.pageSize ?? 10;
+      const paginated = paginate(connections, {
+        pageSize,
         pageIdx: request.params.pageIdx,
-        urlFilter: request.params.urlFilter,
-        includePreservedConnections: request.params.includePreservedConnections,
+      });
+      if (paginated.invalidPage) {
+        throw new ToolError(
+          'INVALID_ARGUMENT',
+          `pageIdx ${request.params.pageIdx} is outside the available page range 0-${paginated.totalPages - 1}.`,
+        );
+      }
+
+      response.appendResponseLine('## WebSocket connections');
+      if (connections.length) {
+        response.appendResponseLine(
+          `Showing ${paginated.startIndex + 1}-${paginated.endIndex} of ${connections.length} (Page ${paginated.currentPage + 1} of ${paginated.totalPages}).`,
+        );
+        if (paginated.hasNextPage) {
+          response.appendResponseLine(
+            `Next page: ${paginated.currentPage + 1}`,
+          );
+        }
+        if (paginated.hasPreviousPage) {
+          response.appendResponseLine(
+            `Previous page: ${paginated.currentPage - 1}`,
+          );
+        }
+        for (const ws of paginated.items) {
+          response.appendResponseLine(
+            formatWebSocketConnectionShort(
+              ws,
+              context.getWebSocketStableId(ws),
+            ),
+          );
+        }
+        response.appendResponseLine('');
+        response.appendResponseLine(
+          '> Tip: use `get_websocket_messages(wsid=N, analyze=true)` to group message patterns before opening specific frames.',
+        );
+      } else {
+        response.appendResponseLine('<no WebSocket connections found>');
+      }
+
+      response.setStructuredContent({
+        connections: paginated.items.map(ws => ({
+          wsid: context.getWebSocketStableId(ws),
+          url: ws.connection.url,
+          status: ws.connection.status,
+          frameCount: ws.frames.length,
+          version: ws.version,
+        })),
+        pagination: {
+          pageIdx: paginated.currentPage,
+          pageSize,
+          totalItems: connections.length,
+          totalPages: paginated.totalPages,
+          hasNextPage: paginated.hasNextPage,
+          hasPreviousPage: paginated.hasPreviousPage,
+        },
       });
       return;
     }

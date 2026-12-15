@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {appendPagesSnapshot} from '../domains/pages/renderPagesSnapshot.js';
 import {assertBrowserUrlAllowed} from '../LocalFileAccess.js';
 import {zod} from '../third_party/index.js';
 import {normalizeToolError, ToolError} from '../ToolError.js';
@@ -138,7 +139,7 @@ export const selectPage = defineTool({
   handler: async (request, response, context) => {
     if (request.params.pageIdx === undefined) {
       // List mode
-      response.setIncludePages(true, {
+      await appendPagesSnapshot(response, context, {
         pageSize: request.params.pageSize,
         pageIdx: request.params.listPageIdx,
       });
@@ -150,7 +151,7 @@ export const selectPage = defineTool({
     assertBrowserUrlAllowed(page.url());
     await page.bringToFront();
     await context.selectPage(page);
-    response.setIncludePages(true, {
+    await appendPagesSnapshot(response, context, {
       pageSize: request.params.pageSize,
       pageIdx:
         request.params.listPageIdx ??
@@ -202,7 +203,7 @@ export const newPage = defineTool({
     });
     assertBrowserUrlAllowed(page.url());
 
-    response.setIncludePages(true);
+    await appendPagesSnapshot(response, context);
   },
 });
 
@@ -423,6 +424,6 @@ export const navigatePage = defineTool({
       await debugger_.restoreXHRBreakpoints();
     }
 
-    response.setIncludePages(true);
+    await appendPagesSnapshot(response, context);
   },
 });

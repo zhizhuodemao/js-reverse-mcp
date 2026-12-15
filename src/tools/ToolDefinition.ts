@@ -10,7 +10,6 @@ import type {RequestInitiator} from '../PageCollector.js';
 import {zod} from '../third_party/index.js';
 import type {Dialog, Frame, HTTPRequest, Page} from '../third_party/index.js';
 import {TOOL_ERROR_CODES} from '../ToolError.js';
-import type {PaginationOptions} from '../utils/types.js';
 import type {WebSocketData} from '../WebSocketCollector.js';
 
 import type {ToolCategory} from './categories.js';
@@ -105,22 +104,14 @@ export interface DevToolsData {
 export interface Response {
   appendResponseLine(value: string): void;
   setStructuredContent(value: Record<string, unknown>): void;
-  setIncludePages(value: boolean, options?: PaginationOptions): void;
   attachImage(value: ImageContentData): void;
-  // WebSocket methods
-  setIncludeWebSocketConnections(
-    value: boolean,
-    options?: PaginationOptions & {
-      urlFilter?: string;
-      includePreservedConnections?: boolean;
-    },
-  ): void;
 }
 
 /**
  * Only add methods required by tools/*.
  */
 export type Context = Readonly<{
+  createPagesSnapshot(): Promise<Page[]>;
   getSelectedPage(): Page;
   getDialog(): Dialog | undefined;
   clearDialog(): void;

@@ -79,26 +79,33 @@ test('navigate_page can return paused without auto-resuming', async () => {
   let resumeCalls = 0;
   let reloadCalls = 0;
   let clearScriptsCalls = 0;
-  let includePages = false;
+  let structured: Record<string, unknown> = {};
   const lines: string[] = [];
   const navigation = Promise.withResolvers<void>();
+  const mainFrame = {};
+  const page = {
+    reload: () => {
+      reloadCalls++;
+      return navigation.promise;
+    },
+    url: () => 'https://example.test/',
+    mainFrame: () => mainFrame,
+  };
 
   await navigatePage.handler(
     {params: {type: 'reload', timeout: undefined}},
     {
       appendResponseLine: (value: string) => lines.push(value),
-      setIncludePages: (value: boolean) => {
-        includePages = value;
+      setStructuredContent: (value: Record<string, unknown>) => {
+        structured = value;
       },
     } as never,
     {
-      getSelectedPage: () => ({
-        reload: () => {
-          reloadCalls++;
-          return navigation.promise;
-        },
-        url: () => 'https://example.test/',
-      }),
+      createPagesSnapshot: async () => [page],
+      getPages: () => [page],
+      isPageSelected: () => true,
+      getSelectedPage: () => page,
+      getSelectedFrame: () => mainFrame,
       debuggerContext: {
         isEnabled: () => true,
         isPaused: () => true,
@@ -119,7 +126,7 @@ test('navigate_page can return paused without auto-resuming', async () => {
   assert.equal(resumeCalls, 0);
   assert.equal(reloadCalls, 1);
   assert.equal(clearScriptsCalls, 1);
-  assert.equal(includePages, true);
+  assert.equal((structured.pages as unknown[]).length, 1);
   assert.match(lines.join('\n'), /paused at a breakpoint/);
 });
 
@@ -214,23 +221,30 @@ test('navigate_page rebuilds scripts and rejects a back-navigation no-op', async
 test('navigate_page accepts a null same-document history response', async () => {
   let url = 'https://example.test/#new';
   let reinitCalls = 0;
-  let includePages = false;
+  let structured: Record<string, unknown> = {};
+  const mainFrame = {};
+  const page = {
+    goBack: async () => {
+      url = 'https://example.test/#old';
+      return null;
+    },
+    url: () => url,
+    mainFrame: () => mainFrame,
+  };
   await navigatePage.handler(
     {params: {type: 'back', timeout: 10}},
     {
       appendResponseLine: () => undefined,
-      setIncludePages: () => {
-        includePages = true;
+      setStructuredContent: (value: Record<string, unknown>) => {
+        structured = value;
       },
     } as never,
     {
-      getSelectedPage: () => ({
-        goBack: async () => {
-          url = 'https://example.test/#old';
-          return null;
-        },
-        url: () => url,
-      }),
+      createPagesSnapshot: async () => [page],
+      getPages: () => [page],
+      isPageSelected: () => true,
+      getSelectedPage: () => page,
+      getSelectedFrame: () => mainFrame,
       debuggerContext: {
         isEnabled: () => true,
         isPaused: () => false,
@@ -243,7 +257,7 @@ test('navigate_page accepts a null same-document history response', async () => 
     } as never,
   );
   assert.equal(reinitCalls, 1);
-  assert.equal(includePages, true);
+  assert.equal((structured.pages as unknown[]).length, 1);
 });
 
 test('navigate_page rebuilds the script cache after a failed navigation', async () => {
@@ -275,16 +289,26 @@ test('navigate_page rebuilds the script cache after a failed navigation', async 
 
 test('select_page waits for debugger reinitialization before returning', async () => {
   const selected = Promise.withResolvers<void>();
+  const mainFrame = {};
   const page = {
     bringToFront: async () => undefined,
     url: () => 'https://example.test/',
+    mainFrame: () => mainFrame,
   };
   let settled = false;
   const call = selectPage
     .handler(
       {params: {pageIdx: 0}},
-      {setIncludePages: () => undefined} as never,
       {
+        appendResponseLine: () => undefined,
+        setStructuredContent: () => undefined,
+      } as never,
+      {
+        createPagesSnapshot: async () => [page],
+        getPages: () => [page],
+        isPageSelected: () => true,
+        getSelectedPage: () => page,
+        getSelectedFrame: () => mainFrame,
         getPageByIdx: () => page,
         selectPage: () => selected.promise,
       } as never,

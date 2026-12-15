@@ -25,7 +25,6 @@ import type {
   Page,
 } from './third_party/index.js';
 import {ToolError} from './ToolError.js';
-import {selectPage} from './tools/pages.js';
 import {CLOSE_PAGE_ERROR} from './tools/ToolDefinition.js';
 import type {
   Context,
@@ -328,8 +327,9 @@ export class McpContext implements Context {
       throw new Error('No page selected');
     }
     if (page.isClosed()) {
-      throw new Error(
-        `The selected page has been closed. Call ${selectPage.name} to see open pages.`,
+      throw new ToolError(
+        'PRECONDITION_FAILED',
+        'The selected page has been closed. Call select_page to see open pages.',
       );
     }
     return page;

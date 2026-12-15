@@ -1,0 +1,91 @@
+/**
+ * @license
+ * Copyright 2025 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {CallFrame, DebuggerContext} from '../DebuggerContext.js';
+import {ToolError} from '../ToolError.js';
+
+import type {Response} from './ToolDefinition.js';
+
+export function requireDebuggerEnabled(debugger_: DebuggerContext): void {
+  if (!debugger_.isEnabled()) {
+    throw new ToolError(
+      'PRECONDITION_FAILED',
+      'Debugger is not enabled. Select a page and retry.',
+    );
+  }
+}
+
+export function throwToolFailure(
+  code: 'CDP_ERROR' | 'IO_ERROR',
+  prefix: string,
+  error: unknown,
+): never {
+  if (error instanceof ToolError) {
+    throw error;
+  }
+  throw new ToolError(
+    code,
+    `${prefix}: ${error instanceof Error ? error.message : String(error)}`,
+    {cause: error, retryable: code === 'CDP_ERROR'},
+  );
+}
+
+/**
+ * After a step command, append a concise summary of where execution stopped.
+ * Shows: function name, location, arguments, and a small code snippet.
+ */
+export async function appendStepSummary(
+  response: Response,
+  debugger_: DebuggerContext,
+  action: string,
+  frame: CallFrame,
+): Promise<void> {
+  const line = frame.location.lineNumber + 1; // CDP is 0-based
+  const col = frame.location.columnNumber + 1;
+  const funcName = frame.functionName || '<anonymous>';
+  const url = frame.url || `script:${frame.location.scriptId}`;
+  const shortUrl = url.split('/').pop() || url;
+
+  response.appendResponseLine(
+    `${action} → ${shortUrl}:${line}:${col}, function ${funcName}`,
+  );
+
+  // Show function arguments via evaluateOnCallFrame
+  try {
+    const argsResult = await debugger_.evaluateOnCallFrame(
+      frame.callFrameId,
+      `(() => { try { return JSON.stringify(Array.from(arguments)).slice(0, 500); } catch(e) { return String(arguments.length) + ' args'; } })()`,
+      {returnByValue: true},
+    );
+    if (argsResult.result.value && !argsResult.exceptionDetails) {
+      response.appendResponseLine(`  args: ${argsResult.result.value}`);
+    }
+  } catch {
+    // arguments not available (e.g. arrow function or global scope)
+  }
+
+  // Show a small code snippet around the exact column position
+  try {
+    const result = await debugger_.getScriptSource(frame.location.scriptId);
+    const source = result.scriptSource;
+    const lines = source.split('\n');
+    const lineContent = lines[frame.location.lineNumber];
+    if (lineContent) {
+      const snippetLen = 200;
+      const half = Math.floor(snippetLen / 2);
+      const c = frame.location.columnNumber;
+      const s = Math.max(0, c - half);
+      const e = Math.min(lineContent.length, s + snippetLen);
+      const prefix = s > 0 ? '...' : '';
+      const suffix = e < lineContent.length ? '...' : '';
+      response.appendResponseLine(
+        `  > ${prefix}${lineContent.substring(s, e)}${suffix}`,
+      );
+    }
+  } catch {
+    // Source unavailable
+  }
+}

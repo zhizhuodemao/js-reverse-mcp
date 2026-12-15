@@ -228,7 +228,7 @@ function registerTool(tool: ToolDefinition): void {
               assertBrowserUrlAllowed(context.getSelectedPage().url());
             }
 
-            const content = await response.handle(tool.name, context);
+            const content = response.toContent(tool.name);
             return {
               content,
               structuredContent: response.createStructuredContent(tool.name),
