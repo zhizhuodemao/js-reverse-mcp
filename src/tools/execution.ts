@@ -118,7 +118,7 @@ export const getRequestInitiator = defineTool({
       response.setStructuredContent({
         reqid,
         requestUrl: httpRequest.url(),
-        initiator,
+        initiator: {...initiator},
       });
     } catch (error) {
       throwToolFailure('CDP_ERROR', 'Failed to get request initiator', error);

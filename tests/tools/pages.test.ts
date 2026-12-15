@@ -127,6 +127,8 @@ test('navigate_page can return paused without auto-resuming', async () => {
   assert.equal(reloadCalls, 1);
   assert.equal(clearScriptsCalls, 1);
   assert.equal((structured.pages as unknown[]).length, 1);
+  assert.equal(structured.navigationStatus, 'paused');
+  assert.equal(structured.paused, true);
   assert.match(lines.join('\n'), /paused at a breakpoint/);
 });
 
@@ -260,6 +262,8 @@ test('navigate_page accepts a null same-document history response', async () => 
   );
   assert.equal(reinitCalls, 1);
   assert.equal((structured.pages as unknown[]).length, 1);
+  assert.equal(structured.navigationStatus, 'completed');
+  assert.equal(structured.paused, false);
 });
 
 test('navigate_page rebuilds the script cache after a failed navigation', async () => {

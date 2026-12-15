@@ -531,6 +531,17 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     const selected = await callTool('select_frame', {frameIdx: xsiteIdx});
     assert.equal(selected.isError, false);
 
+    // list_pages must surface selectedFrame in BOTH text and structuredContent.
+    const pagesWithFrame = await callTool('list_pages', {});
+    assert.equal(pagesWithFrame.isError, false);
+    assert.match(pagesWithFrame.text, /## Selected Frame/);
+    const selectedFrameData = pagesWithFrame.structured?.data?.selectedFrame as
+      | {url: string; name: string}
+      | undefined;
+    assert.ok(selectedFrameData);
+    assert.equal(selectedFrameData.name, 'xsite');
+    assert.match(selectedFrameData.url, /\/oopif$/);
+
     // First list_scripts call after lazy select_frame must inspect the OOPIF,
     // NOT the main page.
     const scripts = await callTool('list_scripts', {});
@@ -554,6 +565,9 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     // the main page.
     const navToA = await callTool('navigate_page', {url: `${baseUrl}/a`});
     assert.equal(navToA.isError, false);
+    assert.equal(navToA.structured?.data?.navigationStatus, 'completed');
+    assert.equal(navToA.structured?.data?.paused, false);
+    assert.equal(navToA.structured?.data?.selectedFrame, undefined);
 
     const evalAfterNav = await callTool('evaluate_script', {
       function: '() => document.getElementById("out")?.textContent',

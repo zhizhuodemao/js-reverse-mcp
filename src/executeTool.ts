@@ -9,6 +9,7 @@ import {formatLogValue, formatToolErrorLog} from './logger.js';
 import {McpResponse} from './McpResponse.js';
 import type {Mutex} from './Mutex.js';
 import type {CallToolResult} from './third_party/index.js';
+import {zod} from './third_party/index.js';
 import {runAbortableOperation} from './ToolCallRunner.js';
 import {normalizeToolError, ToolError} from './ToolError.js';
 import type {NormalizeToolErrorOptions} from './ToolError.js';
@@ -130,9 +131,21 @@ export async function executeTool(
         }
 
         const content = response.toContent(tool.name);
+        const structuredContent = response.createStructuredContent(tool.name);
+        if (tool.outputSchema) {
+          const parsed = zod
+            .object(tool.outputSchema)
+            .safeParse(structuredContent);
+          if (!parsed.success) {
+            throw new ToolError(
+              'INTERNAL',
+              `Tool "${tool.name}" produced structured output violating its outputSchema: ${parsed.error.message}`,
+            );
+          }
+        }
         return {
           content,
-          structuredContent: response.createStructuredContent(tool.name),
+          structuredContent,
         };
       },
       {

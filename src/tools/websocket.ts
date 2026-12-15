@@ -319,7 +319,7 @@ export const getWebSocketMessages = defineTool({
         totalFrames: summary.totalFrames,
         sentCount: summary.sentCount,
         receivedCount: summary.receivedCount,
-        groups: groupPage.items,
+        groups: groupPage.items.map(group => ({...group})),
         pagination: groupPage.meta,
       });
       return;
@@ -395,7 +395,7 @@ export const getWebSocketMessages = defineTool({
         wsid,
         version: ws.version,
         groupId,
-        frameIndices: framePage.items,
+        frameIndices: [...framePage.items],
         pagination: framePage.meta,
       });
       return;

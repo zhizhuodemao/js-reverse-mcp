@@ -9,10 +9,15 @@ import {test} from 'node:test';
 
 import {executeTool} from '../src/executeTool.js';
 import {Mutex} from '../src/Mutex.js';
+import {zod} from '../src/third_party/index.js';
 import {ToolError} from '../src/ToolError.js';
 import {ToolCategory} from '../src/tools/categories.js';
 import {ALL_TOOLS, createToolRegistry} from '../src/tools/registry.js';
-import type {Context, ToolDefinition} from '../src/tools/ToolDefinition.js';
+import {
+  createToolOutputSchema,
+  type Context,
+  type ToolDefinition,
+} from '../src/tools/ToolDefinition.js';
 
 function createTool(
   overrides: Partial<ToolDefinition> & {name: string},
@@ -125,6 +130,42 @@ test('executeTool rejects unknown parameters instead of silently dropping them',
   assert.match(
     (result.structuredContent as {error: {message: string}}).error.message,
     /urlFIlter/,
+  );
+});
+
+test('executeTool fails loudly when structured output violates outputSchema', async () => {
+  const tool = createTool({
+    name: 'bad_output',
+    outputSchema: createToolOutputSchema({
+      requiredCount: zod.number().int(),
+    }),
+    handler: async (_request, response) => {
+      response.appendResponseLine('bad output');
+      response.setStructuredContent({wrongField: 'oops'});
+    },
+  });
+
+  const result = await executeTool(
+    tool,
+    {},
+    {
+      mutex: new Mutex(),
+      getContext: async () =>
+        ({
+          getSelectedPage: () => ({url: () => 'https://example.test/'}),
+          ensureCapabilities: async () => undefined,
+        }) as unknown as Context,
+    },
+  );
+
+  assert.equal(result.isError, true);
+  assert.equal(
+    (result.structuredContent as {error: {code: string}}).error.code,
+    'INTERNAL',
+  );
+  assert.match(
+    (result.structuredContent as {error: {message: string}}).error.message,
+    /violating its outputSchema/,
   );
 });
 

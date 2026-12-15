@@ -13,9 +13,11 @@ import type {
   SetCookieFlowResult,
 } from './networkQueries.js';
 
-export interface RenderedNetworkOutput {
+export interface RenderedNetworkOutput<
+  Data extends Record<string, unknown> = Record<string, unknown>,
+> {
   lines: string[];
-  data: Record<string, unknown>;
+  data: Data;
 }
 
 function renderPaginationLines(meta: NetworkPaginationMeta): string[] {
@@ -41,9 +43,7 @@ function toStructuredPagination(meta: NetworkPaginationMeta) {
  * Pure renderer for one captured network request detail.
  * Produces text and structuredContent from the same observed snapshot.
  */
-export function renderNetworkRequestDetail(
-  detail: NetworkRequestDetailResult,
-): RenderedNetworkOutput {
+export function renderNetworkRequestDetail(detail: NetworkRequestDetailResult) {
   const lines: string[] = [];
 
   lines.push(`## Request ${detail.url}`);
@@ -117,9 +117,7 @@ export function renderNetworkRequestDetail(
 /**
  * Pure renderer for paginated network request listings.
  */
-export function renderNetworkRequestList(
-  result: NetworkRequestListResult,
-): RenderedNetworkOutput {
+export function renderNetworkRequestList(result: NetworkRequestListResult) {
   const lines = ['## Network requests'];
 
   if (result.pagination.totalItems > 0) {
@@ -150,9 +148,7 @@ export function renderNetworkRequestList(
 /**
  * Pure renderer for Set-Cookie provenance flows.
  */
-export function renderSetCookieFlow(
-  result: SetCookieFlowResult,
-): RenderedNetworkOutput {
+export function renderSetCookieFlow(result: SetCookieFlowResult) {
   const lines = [
     `## Set-Cookie flow for ${result.cookieName}`,
     'Matched response Set-Cookie updates, oldest first.',

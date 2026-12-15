@@ -72,12 +72,22 @@ export async function readPagesSnapshot(
   };
 }
 
+export interface PagesSnapshotData {
+  [key: string]: unknown;
+  pages: PageSnapshotEntry[];
+  pagination: PaginationMeta;
+  selectedFrame?: {
+    url: string;
+    name: string;
+  };
+}
+
 /**
  * Pure renderer for a captured page snapshot.
  */
 export function renderPagesSnapshot(snapshot: PagesSnapshotResult): {
   lines: string[];
-  data: Record<string, unknown>;
+  data: PagesSnapshotData;
 } {
   const lines = [
     '## Pages',
@@ -101,19 +111,28 @@ export function renderPagesSnapshot(snapshot: PagesSnapshotResult): {
     data: {
       pages: snapshot.items,
       pagination: snapshot.meta,
+      ...(snapshot.selectedFrame
+        ? {selectedFrame: snapshot.selectedFrame}
+        : {}),
     },
   };
 }
 
-export async function appendPagesSnapshot(
-  response: Response,
+export async function appendPagesSnapshot<
+  Extra extends Record<string, unknown> = Record<never, never>,
+>(
+  response: Response<PagesSnapshotData & Extra>,
   context: PagesSnapshotContext,
   pagination?: PaginationOptions,
+  extra?: Extra,
 ): Promise<void> {
   const snapshot = await readPagesSnapshot(context, pagination);
   const rendered = renderPagesSnapshot(snapshot);
   for (const line of rendered.lines) {
     response.appendResponseLine(line);
   }
-  response.setStructuredContent(rendered.data);
+  response.setStructuredContent({
+    ...rendered.data,
+    ...(extra ?? ({} as Extra)),
+  });
 }

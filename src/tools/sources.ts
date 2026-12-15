@@ -228,19 +228,22 @@ export const getScriptSource = defineTool({
     try {
       let source: string;
       let bytecode: string | undefined;
+      let resolvedScriptId: string;
       if (url) {
         const result = await debugger_.getScriptSourceByUrl(url);
         source = result.source;
         bytecode = result.bytecode;
-        scriptId = result.script.scriptId;
+        resolvedScriptId = result.script.scriptId;
         response.appendResponseLine(
-          `Resolved URL to script ${scriptId} (${result.script.url}).\n`,
+          `Resolved URL to script ${resolvedScriptId} (${result.script.url}).\n`,
         );
       } else {
-        const result = await debugger_.getScriptSource(scriptId!);
+        resolvedScriptId = scriptId!;
+        const result = await debugger_.getScriptSource(resolvedScriptId);
         source = result.scriptSource;
         bytecode = result.bytecode;
       }
+      scriptId = resolvedScriptId;
 
       if (!source && !bytecode) {
         throw new ToolError(

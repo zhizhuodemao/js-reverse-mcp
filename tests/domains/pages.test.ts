@@ -61,4 +61,8 @@ test('renderPagesSnapshot includes non-main selected frame info in text and stru
   assert.deepEqual(rendered.data.pages, [
     {pageIdx: 0, url: 'https://example.test/', selected: true},
   ]);
+  assert.deepEqual(rendered.data.selectedFrame, {
+    url: 'https://example.test/child',
+    name: 'widget',
+  });
 });

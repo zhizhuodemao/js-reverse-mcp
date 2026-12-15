@@ -95,17 +95,31 @@ async function rebuildScriptsAfterNavigationFailure(
   }
 }
 
-const PAGES_SNAPSHOT_OUTPUT_SCHEMA = createToolOutputSchema({
-  pages: zod
-    .array(
-      zod.object({
-        pageIdx: zod.number().int(),
-        url: zod.string(),
-        selected: zod.boolean(),
-      }),
-    )
+const PAGES_SNAPSHOT_DATA_SHAPE = {
+  pages: zod.array(
+    zod.object({
+      pageIdx: zod.number().int(),
+      url: zod.string(),
+      selected: zod.boolean(),
+    }),
+  ),
+  pagination: PAGINATION_OUTPUT_SCHEMA,
+  selectedFrame: zod
+    .object({
+      url: zod.string(),
+      name: zod.string(),
+    })
     .optional(),
-  pagination: PAGINATION_OUTPUT_SCHEMA.optional(),
+};
+
+const PAGES_SNAPSHOT_OUTPUT_SCHEMA = createToolOutputSchema(
+  PAGES_SNAPSHOT_DATA_SHAPE,
+);
+
+const NAVIGATE_PAGE_OUTPUT_SCHEMA = createToolOutputSchema({
+  ...PAGES_SNAPSHOT_DATA_SHAPE,
+  navigationStatus: zod.enum(['completed', 'paused']),
+  paused: zod.boolean(),
 });
 
 export const listPages = defineTool({
@@ -214,7 +228,7 @@ export const navigatePage = defineTool({
     category: ToolCategory.NAVIGATION,
     readOnlyHint: false,
   },
-  outputSchema: PAGES_SNAPSHOT_OUTPUT_SCHEMA,
+  outputSchema: NAVIGATE_PAGE_OUTPUT_SCHEMA,
   schema: {
     type: zod
       .enum(['url', 'back', 'forward', 'reload'])
@@ -387,6 +401,11 @@ export const navigatePage = defineTool({
       await debugger_.restorePauseOnExceptions();
     }
 
-    await appendPagesSnapshot(response, context);
+    await appendPagesSnapshot(response, context, undefined, {
+      navigationStatus: navigationCompleted
+        ? ('completed' as const)
+        : ('paused' as const),
+      paused: !navigationCompleted,
+    });
   },
 });

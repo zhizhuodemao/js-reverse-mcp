@@ -49,12 +49,22 @@ export const PAGINATION_OUTPUT_SCHEMA = zod.object({
   hasPreviousPage: zod.boolean().optional(),
 });
 
-export function createToolOutputSchema(dataSchema: zod.ZodRawShape) {
+export function createToolOutputSchema<DataSchema extends zod.ZodRawShape>(
+  dataSchema: DataSchema,
+) {
   return {
     ...TOOL_OUTPUT_SCHEMA,
-    data: zod.object(dataSchema).optional(),
+    data: zod.strictObject(dataSchema).optional(),
   };
 }
+
+export type ToolOutputData<OutputSchema> = OutputSchema extends {
+  data: zod.ZodOptional<infer Inner extends zod.ZodType>;
+}
+  ? zod.input<Inner> extends Record<string, unknown>
+    ? zod.input<Inner>
+    : Record<string, unknown>
+  : Record<string, unknown>;
 
 /**
  * Wraps a tool's raw parameter shape in a strict Zod object schema so unknown,
@@ -68,6 +78,7 @@ export function createStrictInputSchema<Schema extends zod.ZodRawShape>(
 
 export interface ToolDefinition<
   Schema extends zod.ZodRawShape = zod.ZodRawShape,
+  OutputSchema extends zod.ZodRawShape = zod.ZodRawShape,
 > {
   name: string;
   description: string;
@@ -87,11 +98,11 @@ export interface ToolDefinition<
   /** CDP collectors/domains that must be active before this tool runs. */
   capabilities?: readonly ToolCapability[];
   /** Typed structured-content envelope for this tool. */
-  outputSchema?: zod.ZodRawShape;
+  outputSchema?: OutputSchema;
   schema: Schema;
   handler: (
     request: Request<Schema>,
-    response: Response,
+    response: Response<ToolOutputData<OutputSchema>>,
     context: Context,
   ) => Promise<void>;
 }
@@ -144,9 +155,11 @@ export interface DeviceEmulationState {
   timezoneId?: string;
 }
 
-export interface Response {
+export interface Response<
+  Data extends Record<string, unknown> = Record<string, unknown>,
+> {
   appendResponseLine(value: string): void;
-  setStructuredContent(value: Record<string, unknown>): void;
+  setStructuredContent(value: Data): void;
   attachImage(value: ImageContentData): void;
 }
 
@@ -263,9 +276,10 @@ export type Context = Readonly<{
   ensureCapabilities(capabilities: readonly ToolCapability[]): Promise<void>;
 }>;
 
-export function defineTool<Schema extends zod.ZodRawShape>(
-  definition: ToolDefinition<Schema>,
-) {
+export function defineTool<
+  Schema extends zod.ZodRawShape,
+  OutputSchema extends zod.ZodRawShape = typeof TOOL_OUTPUT_SCHEMA,
+>(definition: ToolDefinition<Schema, OutputSchema>) {
   return {
     ...definition,
     annotations: {
