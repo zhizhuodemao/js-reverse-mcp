@@ -346,9 +346,9 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     }
   });
 
-  await test('exposes exactly 28 orthogonal tools without list_console_messages', async () => {
+  await test('exposes exactly 32 orthogonal tools without list_console_messages', async () => {
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 28);
+    assert.equal(listed.tools.length, 32);
     assert.equal(
       listed.tools.some(tool => tool.name === 'list_console_messages'),
       false,
@@ -525,7 +525,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
   });
 
   await test('debugger & evaluate: breakpoint hit, paused inspection, paused eval, step, resume, and cleanup', async () => {
-    const bp = await callTool('set_breakpoint_on_text', {
+    const bp = await callTool('set_breakpoint', {
       text: 'const step2=step1*2;',
       urlFilter: 'bundle.js',
     });

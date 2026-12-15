@@ -23,6 +23,7 @@ export interface ScriptInfo {
 export interface BreakpointInfo {
   breakpointId: string;
   url: string;
+  scriptId?: string;
   lineNumber: number;
   columnNumber: number;
   condition?: string;
@@ -969,6 +970,11 @@ export class DebuggerContext {
     this.#breakpoints.clear();
 
     for (const bp of breakpoints) {
+      if (!bp.url) {
+        // Inline/eval breakpoints bound by scriptId cannot be restored across
+        // debugger session rebuilds.
+        continue;
+      }
       try {
         const params: Protocol.Debugger.SetBreakpointByUrlRequest = {
           lineNumber: bp.lineNumber,
@@ -1100,6 +1106,55 @@ export class DebuggerContext {
         lineNumber: loc.lineNumber,
         columnNumber: loc.columnNumber ?? 0,
       })),
+    };
+
+    this.#breakpoints.set(result.breakpointId, breakpointInfo);
+
+    return breakpointInfo;
+  }
+
+  /**
+   * Set a breakpoint by debugger-context scriptId (supports inline/eval/VM scripts).
+   */
+  async setBreakpointByScriptId(
+    scriptId: string,
+    lineNumber: number,
+    columnNumber = 0,
+    condition?: string,
+  ): Promise<BreakpointInfo> {
+    if (!this.#client) {
+      throw new Error('Debugger not enabled');
+    }
+
+    const params: Protocol.Debugger.SetBreakpointRequest = {
+      location: {
+        scriptId,
+        lineNumber,
+        columnNumber,
+      },
+    };
+    if (condition) {
+      params.condition = condition;
+    }
+
+    const result = await this.#client.send('Debugger.setBreakpoint', params);
+    const actual = result.actualLocation;
+    const script = this.#scripts.get(scriptId);
+
+    const breakpointInfo: BreakpointInfo = {
+      breakpointId: result.breakpointId,
+      url: script?.url || '',
+      scriptId,
+      lineNumber: actual.lineNumber,
+      columnNumber: actual.columnNumber ?? 0,
+      condition,
+      locations: [
+        {
+          scriptId: actual.scriptId,
+          lineNumber: actual.lineNumber,
+          columnNumber: actual.columnNumber ?? 0,
+        },
+      ],
     };
 
     this.#breakpoints.set(result.breakpointId, breakpointInfo);

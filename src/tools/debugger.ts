@@ -8,7 +8,7 @@ export {
   breakOnXhr,
   listBreakpoints,
   removeBreakpoint,
-  setBreakpointOnText,
+  setBreakpoint,
 } from './breakpoints.js';
 export {
   getPausedInfo,

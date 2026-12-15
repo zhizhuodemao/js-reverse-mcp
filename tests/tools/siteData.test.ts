@@ -7,7 +7,58 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {clearSiteData} from '../../src/tools/siteData.js';
+import {clearSiteData, listCookies} from '../../src/tools/siteData.js';
+
+test('list_cookies deduplicates, filters, and includes HttpOnly cookies', async () => {
+  let structured: Record<string, unknown> = {};
+  const page = {
+    url: () => 'https://example.test/app',
+    frames: () => [{url: () => 'https://example.test/app'}],
+    context: () => ({
+      cookies: async () => [
+        {
+          name: 'sid',
+          value: 'secret-val',
+          domain: 'example.test',
+          path: '/',
+          expires: -1,
+          httpOnly: true,
+          secure: true,
+          sameSite: 'Lax',
+        },
+        {
+          name: 'theme',
+          value: 'dark',
+          domain: 'example.test',
+          path: '/',
+          expires: -1,
+          httpOnly: false,
+          secure: false,
+          sameSite: 'None',
+        },
+      ],
+    }),
+  };
+
+  await listCookies.handler(
+    {params: {name: 'sid'}},
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (value: Record<string, unknown>) => {
+        structured = value;
+      },
+    } as never,
+    {getSelectedPage: () => page} as never,
+  );
+
+  const cookies = structured.cookies as Array<{
+    name: string;
+    httpOnly: boolean;
+  }>;
+  assert.equal(cookies.length, 1);
+  assert.equal(cookies[0].name, 'sid');
+  assert.equal(cookies[0].httpOnly, true);
+});
 
 test('clear_site_data fails fast while execution is paused', async () => {
   await assert.rejects(

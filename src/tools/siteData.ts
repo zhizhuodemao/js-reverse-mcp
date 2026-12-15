@@ -6,9 +6,18 @@
 
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
+import {
+  paginateOrThrow,
+  renderPaginationInfoLines,
+} from '../utils/pagination.js';
 
 import {ToolCategory} from './categories.js';
-import {createToolOutputSchema, defineTool} from './ToolDefinition.js';
+import {
+  createToolOutputSchema,
+  defineTool,
+  PAGINATION_OUTPUT_SCHEMA,
+  paginationSchema,
+} from './ToolDefinition.js';
 
 function getHttpUrl(value: string): URL | undefined {
   try {
@@ -38,6 +47,142 @@ function formatCookieScope(cookie: {
 }): string {
   return `${cookie.name} @ ${cookie.domain}${cookie.path}`;
 }
+
+export const listCookies = defineTool({
+  name: 'list_cookies',
+  description:
+    'Lists effective browser cookies matching the selected page and its HTTP(S) frames, including HttpOnly, Secure, SameSite, expiry, and partitioned cookies not visible via document.cookie. Read-only. Requires an http(s) selected page.',
+  annotations: {
+    title: 'List Cookies',
+    category: ToolCategory.BROWSER_STATE,
+    readOnlyHint: true,
+  },
+  outputSchema: createToolOutputSchema({
+    url: zod.string(),
+    cookies: zod.array(
+      zod.object({
+        name: zod.string(),
+        value: zod.string(),
+        domain: zod.string(),
+        path: zod.string(),
+        expires: zod.number(),
+        httpOnly: zod.boolean(),
+        secure: zod.boolean(),
+        sameSite: zod.string(),
+        partitionKey: zod.string().nullable(),
+      }),
+    ),
+    pagination: PAGINATION_OUTPUT_SCHEMA,
+  }),
+  schema: {
+    name: zod
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe('Optional exact cookie name filter.'),
+    domain: zod
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe(
+        'Optional case-insensitive substring matched against cookie domain.',
+      ),
+    ...paginationSchema,
+  },
+  handler: async (request, response, context) => {
+    const page = context.getSelectedPage();
+    const pageUrl = page.url();
+    const parsedUrl = getHttpUrl(pageUrl);
+    if (!parsedUrl) {
+      throw new ToolError(
+        'PRECONDITION_FAILED',
+        `list_cookies requires an http(s) selected page. Current URL is ${pageUrl}.`,
+      );
+    }
+
+    const frameUrls = [
+      ...new Set(
+        page
+          .frames()
+          .map(frame => getHttpUrl(frame.url())?.href)
+          .filter((href): href is string => Boolean(href)),
+      ),
+    ];
+    if (frameUrls.length === 0) {
+      frameUrls.push(parsedUrl.href);
+    }
+
+    const rawCookies = await page.context().cookies(frameUrls);
+    const deduped = new Map<string, (typeof rawCookies)[number]>();
+    for (const cookie of rawCookies) {
+      const key = `${cookie.name}\u0000${cookie.domain}\u0000${cookie.path}\u0000${cookie.partitionKey ?? ''}`;
+      if (!deduped.has(key)) {
+        deduped.set(key, cookie);
+      }
+    }
+
+    let cookies = Array.from(deduped.values()).sort(
+      (a, b) =>
+        a.name.localeCompare(b.name) ||
+        a.domain.localeCompare(b.domain) ||
+        a.path.localeCompare(b.path),
+    );
+
+    if (request.params.name) {
+      cookies = cookies.filter(cookie => cookie.name === request.params.name);
+    }
+    if (request.params.domain) {
+      const lowerDomain = request.params.domain.toLowerCase();
+      cookies = cookies.filter(cookie =>
+        cookie.domain.toLowerCase().includes(lowerDomain),
+      );
+    }
+
+    const paginated = paginateOrThrow(cookies, {
+      pageSize: request.params.pageSize,
+      pageIdx: request.params.pageIdx,
+    });
+
+    response.appendResponseLine(`## Cookies for ${parsedUrl.origin}`);
+    if (cookies.length === 0) {
+      response.appendResponseLine('No matching cookies found.');
+    } else {
+      for (const line of renderPaginationInfoLines(paginated)) {
+        response.appendResponseLine(line);
+      }
+      for (const cookie of paginated.items) {
+        const flags = [
+          cookie.httpOnly ? 'HttpOnly' : null,
+          cookie.secure ? 'Secure' : null,
+          cookie.sameSite ? `SameSite=${cookie.sameSite}` : null,
+          cookie.partitionKey ? `PartitionKey=${cookie.partitionKey}` : null,
+        ].filter(Boolean);
+        const flagSuffix = flags.length > 0 ? ` [${flags.join('; ')}]` : '';
+        response.appendResponseLine(
+          `- ${cookie.name}=${cookie.value} (${cookie.domain}${cookie.path})${flagSuffix}`,
+        );
+      }
+    }
+
+    response.setStructuredContent({
+      url: pageUrl,
+      cookies: paginated.items.map(cookie => ({
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain,
+        path: cookie.path,
+        expires: cookie.expires,
+        httpOnly: cookie.httpOnly,
+        secure: cookie.secure,
+        sameSite: cookie.sameSite,
+        partitionKey: cookie.partitionKey ?? null,
+      })),
+      pagination: paginated.meta,
+    });
+  },
+});
 
 export const clearSiteData = defineTool({
   name: 'clear_site_data',

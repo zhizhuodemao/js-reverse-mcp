@@ -8,7 +8,7 @@ import {
   breakOnXhr,
   listBreakpoints,
   removeBreakpoint,
-  setBreakpointOnText,
+  setBreakpoint,
 } from './breakpoints.js';
 import {
   getPausedInfo,
@@ -17,6 +17,11 @@ import {
   step,
 } from './execution.js';
 import {listFrames, selectFrame} from './frames.js';
+import {
+  addInitScript,
+  listInitScripts,
+  removeInitScript,
+} from './initScripts.js';
 import {clickElement} from './interaction.js';
 import {
   clearNetworkRequests,
@@ -27,7 +32,7 @@ import {
 import {listPages, navigatePage, newPage, selectPage} from './pages.js';
 import {screenshot} from './screenshot.js';
 import {evaluateScript} from './script.js';
-import {clearSiteData} from './siteData.js';
+import {clearSiteData, listCookies} from './siteData.js';
 import {
   getScriptSource,
   listScripts,
@@ -66,6 +71,7 @@ export const ALL_TOOLS: readonly ToolDefinition[] = createToolRegistry([
   clickElement,
   screenshot,
   // Browser state
+  listCookies,
   clearSiteData,
   // Network and WebSocket
   listNetworkRequests,
@@ -79,11 +85,14 @@ export const ALL_TOOLS: readonly ToolDefinition[] = createToolRegistry([
   getScriptSource,
   saveScriptSource,
   searchInSources,
-  // Breakpoints
-  setBreakpointOnText,
+  // Breakpoints and pre-load scripts
+  setBreakpoint,
   breakOnXhr,
   removeBreakpoint,
   listBreakpoints,
+  addInitScript,
+  listInitScripts,
+  removeInitScript,
   // Execution and runtime evaluation
   getRequestInitiator,
   getPausedInfo,

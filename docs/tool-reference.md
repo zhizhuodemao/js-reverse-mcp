@@ -2,7 +2,7 @@
 
 # Chrome DevTools MCP Tool Reference
 
-**Total: 28 tools.**
+**Total: 32 tools.**
 
 Every tool declares an MCP output schema. Successful calls and errors raised by
 tool handlers or runtime operations return `structuredContent` with a stable
@@ -17,8 +17,9 @@ content is kept for human-readable compatibility.
   - [`navigate_page`](#navigate_page)
   - [`new_page`](#new_page)
   - [`select_page`](#select_page)
-- **[Browser state](#browser-state)** (1 tool)
+- **[Browser state](#browser-state)** (2 tools)
   - [`clear_site_data`](#clear_site_data)
+  - [`list_cookies`](#list_cookies)
 - **[Network](#network)** (6 tools)
   - [`clear_network_requests`](#clear_network_requests)
   - [`get_network_request`](#get_network_request)
@@ -31,18 +32,21 @@ content is kept for human-readable compatibility.
   - [`list_frames`](#list_frames)
   - [`select_frame`](#select_frame)
   - [`take_screenshot`](#take_screenshot)
-- **[JS Reverse Engineering](#js-reverse-engineering)** (12 tools)
+- **[JS Reverse Engineering](#js-reverse-engineering)** (15 tools)
+  - [`add_init_script`](#add_init_script)
   - [`break_on_xhr`](#break_on_xhr)
   - [`get_paused_info`](#get_paused_info)
   - [`get_request_initiator`](#get_request_initiator)
   - [`get_script_source`](#get_script_source)
   - [`list_breakpoints`](#list_breakpoints)
+  - [`list_init_scripts`](#list_init_scripts)
   - [`list_scripts`](#list_scripts)
   - [`pause_or_resume`](#pause_or_resume)
   - [`remove_breakpoint`](#remove_breakpoint)
+  - [`remove_init_script`](#remove_init_script)
   - [`save_script_source`](#save_script_source)
   - [`search_in_sources`](#search_in_sources)
-  - [`set_breakpoint_on_text`](#set_breakpoint_on_text)
+  - [`set_breakpoint`](#set_breakpoint)
   - [`step`](#step)
 
 ## Navigation automation
@@ -116,6 +120,19 @@ content is kept for human-readable compatibility.
 **Parameters:**
 
 - **clearBrowserCache** (boolean) _(optional)_: Also clear the browser-wide HTTP cache. Leave false for site-scoped replay cleanup. Setting true has a wider global effect on every page and origin in this browser, not only the selected page or its frame origins.
+
+---
+
+### `list_cookies`
+
+**Description:** Lists effective browser cookies matching the selected page and its HTTP(S) frames, including HttpOnly, Secure, SameSite, expiry, and partitioned cookies not visible via document.cookie. Read-only. Requires an http(s) selected page.
+
+**Parameters:**
+
+- **domain** (string) _(optional)_: Optional case-insensitive substring matched against cookie domain.
+- **name** (string) _(optional)_: Optional exact cookie name filter.
+- **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
+- **pageSize** (integer) _(optional)_: Maximum items per page. Defaults to 20.
 
 ---
 
@@ -251,6 +268,17 @@ content is kept for human-readable compatibility.
 
 ## JS Reverse Engineering
 
+### `add_init_script`
+
+**Description:** Registers a JavaScript snippet via CDP Page.addScriptToEvaluateOnNewDocument to run in the main world before any document scripts on future navigations or reloads of the selected page. Not retroactive to the currently loaded document and scoped to the selected page only.
+
+**Parameters:**
+
+- **name** (string) _(optional)_: Optional label shown in [`list_init_scripts`](#list_init_scripts).
+- **source** (string) **(required)**: JavaScript source executed before document scripts on future navigations/reloads of the selected page.
+
+---
+
 ### `break_on_xhr`
 
 **Description:** Sets a URL-substring breakpoint for a future XHR/Fetch when runtime request arguments, local variables, or payload construction must be inspected. For an already captured request, call [`get_request_initiator`](#get_request_initiator) first because it is non-pausing; use this only when that evidence is insufficient. Set it before reproducing the user action—it does not inspect past traffic—then call [`get_paused_info`](#get_paused_info)/[`evaluate_script`](#evaluate_script) and finally [`step`](#step) or resume. The URL pattern identifies this breakpoint for [`list_breakpoints`](#list_breakpoints) and [`remove_breakpoint`](#remove_breakpoint)(action="remove_xhr").
@@ -285,7 +313,7 @@ content is kept for human-readable compatibility.
 
 ### `get_script_source`
 
-**Description:** Reads a small source region around a search match, paused location, or known statement without executing or pausing the page. Select by URL when available because URL-backed scripts can be resolved again after navigation; use the debugger-context-scoped scriptId only for current inline/eval scripts. Use line ranges for normal source and offset/length for minified single-line bundles. For a whole, minified, or WASM source, use [`save_script_source`](#save_script_source); to observe runtime values next, call [`set_breakpoint_on_text`](#set_breakpoint_on_text) against the original loaded source.
+**Description:** Reads a small source region around a search match, paused location, or known statement without executing or pausing the page. Select by URL when available because URL-backed scripts can be resolved again after navigation; use the debugger-context-scoped scriptId only for current inline/eval scripts. Use line ranges for normal source and offset/length for minified single-line bundles. For a whole, minified, or WASM source, use [`save_script_source`](#save_script_source); to observe runtime values next, call set_breakpoint_on_text against the original loaded source.
 
 **Parameters:**
 
@@ -301,6 +329,17 @@ content is kept for human-readable compatibility.
 ### `list_breakpoints`
 
 **Description:** Inspects code and XHR/Fetch breakpoints managed by this MCP session before reproducing an action or cleaning up debugger state. Returns current code breakpointIds and the exact XHR URL patterns needed by [`remove_breakpoint`](#remove_breakpoint); URL-backed definitions are restored after navigation when possible, but a rebuilt debugger session may assign new IDs. This does not show why or where execution is currently paused—use [`get_paused_info`](#get_paused_info) for the active call stack.
+
+**Parameters:**
+
+- **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
+- **pageSize** (integer) _(optional)_: Maximum items per page. Defaults to 20.
+
+---
+
+### `list_init_scripts`
+
+**Description:** Lists MCP-registered pre-load init scripts currently active on the selected page. Read-only.
 
 **Parameters:**
 
@@ -333,19 +372,30 @@ content is kept for human-readable compatibility.
 
 ### `remove_breakpoint`
 
-**Description:** Removes a known code breakpoint, XHR/Fetch breakpoint, or every MCP-managed breakpoint after explicit confirmation. Use breakpointId from [`set_breakpoint_on_text`](#set_breakpoint_on_text)/[`list_breakpoints`](#list_breakpoints) for remove_code, or reuse the exact URL pattern from [`break_on_xhr`](#break_on_xhr)/[`list_breakpoints`](#list_breakpoints) for remove_xhr. Removal does not resume an already paused page; call [`pause_or_resume`](#pause_or_resume)(action="resume") separately after inspection.
+**Description:** Removes a known code breakpoint, XHR/Fetch breakpoint, or every MCP-managed breakpoint after explicit confirmation. Use breakpointId from set_breakpoint_on_text/[`list_breakpoints`](#list_breakpoints) for remove_code, or reuse the exact URL pattern from [`break_on_xhr`](#break_on_xhr)/[`list_breakpoints`](#list_breakpoints) for remove_xhr. Removal does not resume an already paused page; call [`pause_or_resume`](#pause_or_resume)(action="resume") separately after inspection.
 
 **Parameters:**
 
 - **action** (enum: "remove_code", "remove_xhr", "remove_all") **(required)**: Required removal mode: remove_code needs breakpointId, remove_xhr needs url, and remove_all removes both kinds.
-- **breakpointId** (string) _(optional)_: Current breakpoint ID returned by [`set_breakpoint_on_text`](#set_breakpoint_on_text) or [`list_breakpoints`](#list_breakpoints). Used only with action="remove_code"; list again after a debugger/page-session rebuild because restoration may assign a new ID.
+- **breakpointId** (string) _(optional)_: Current breakpoint ID returned by set_breakpoint_on_text or [`list_breakpoints`](#list_breakpoints). Used only with action="remove_code"; list again after a debugger/page-session rebuild because restoration may assign a new ID.
 - **url** (string) _(optional)_: Exact URL substring pattern previously passed to [`break_on_xhr`](#break_on_xhr) or returned by [`list_breakpoints`](#list_breakpoints) (may be empty string if set with ""). Used only with action="remove_xhr".
+
+---
+
+### `remove_init_script`
+
+**Description:** Removes one MCP-registered init script by id or all init scripts on the selected page. Does not undo effects already executed in the current document.
+
+**Parameters:**
+
+- **all** (boolean) _(optional)_: Set true to remove all init scripts registered on the selected page. Mutually exclusive with id.
+- **id** (string) _(optional)_: Identifier returned by [`add_init_script`](#add_init_script) or [`list_init_scripts`](#list_init_scripts). Mutually exclusive with all=true.
 
 ---
 
 ### `save_script_source`
 
-**Description:** Saves one complete JavaScript or WASM source for local inspection when an inline snippet is insufficient, especially for large or minified bundles. Prefer [`get_script_source`](#get_script_source) for a small known region and [`search_in_sources`](#search_in_sources) to locate text across loaded scripts first. With format=true, destinations using a supported JavaScript/TypeScript extension are formatted by default; other extensions preserve raw source, and formatted line numbers may differ from the live page. Use distinctive text plus the original URL with [`set_breakpoint_on_text`](#set_breakpoint_on_text) for runtime debugging. The returned filename is the resolved local path, while scriptId remains scoped to the current debugger context.
+**Description:** Saves one complete JavaScript or WASM source for local inspection when an inline snippet is insufficient, especially for large or minified bundles. Prefer [`get_script_source`](#get_script_source) for a small known region and [`search_in_sources`](#search_in_sources) to locate text across loaded scripts first. With format=true, destinations using a supported JavaScript/TypeScript extension are formatted by default; other extensions preserve raw source, and formatted line numbers may differ from the live page. Use distinctive text plus the original URL with set_breakpoint_on_text for runtime debugging. The returned filename is the resolved local path, while scriptId remains scoped to the current debugger context.
 
 **Parameters:**
 
@@ -359,7 +409,7 @@ content is kept for human-readable compatibility.
 
 ### `search_in_sources`
 
-**Description:** Finds a known function name, endpoint, string literal, token, or code pattern in JavaScript loaded by the selected debugger context—the main frame by default, or the frame chosen with [`select_frame`](#select_frame). It searches external, inline/eval, and minified sources in that context without executing or pausing the page, returning 1-based lines plus context-scoped scriptIds; URLs are the preferred selectors for URL-backed matches. Use [`select_frame`](#select_frame) first for iframe-specific source work, [`get_script_source`](#get_script_source) for nearby context, [`save_script_source`](#save_script_source) for a whole bundle, or [`set_breakpoint_on_text`](#set_breakpoint_on_text) when runtime values are needed. For a known captured request, prefer [`get_request_initiator`](#get_request_initiator) before a broad source search.
+**Description:** Finds a known function name, endpoint, string literal, token, or code pattern in JavaScript loaded by the selected debugger context—the main frame by default, or the frame chosen with [`select_frame`](#select_frame). It searches external, inline/eval, and minified sources in that context without executing or pausing the page, returning 1-based lines plus context-scoped scriptIds; URLs are the preferred selectors for URL-backed matches. Use [`select_frame`](#select_frame) first for iframe-specific source work, [`get_script_source`](#get_script_source) for nearby context, [`save_script_source`](#save_script_source) for a whole bundle, or set_breakpoint_on_text when runtime values are needed. For a known captured request, prefer [`get_request_initiator`](#get_request_initiator) before a broad source search.
 
 **Parameters:**
 
@@ -368,21 +418,25 @@ content is kept for human-readable compatibility.
 - **isRegex** (boolean) _(optional)_: Interpret query as a regular expression when true. Leave false for literal endpoint, token, and code-text searches.
 - **maxLineLength** (integer) _(optional)_: Maximum characters in each matched-line preview (default: 150).
 - **maxResults** (integer) _(optional)_: Maximum matches to return (default: 30).
-- **query** (string) **(required)**: Source text to locate, or a regular-expression pattern when isRegex=true. Prefer a distinctive function name, endpoint, property, or literal that can also anchor [`set_breakpoint_on_text`](#set_breakpoint_on_text).
+- **query** (string) **(required)**: Source text to locate, or a regular-expression pattern when isRegex=true. Prefer a distinctive function name, endpoint, property, or literal that can also anchor set_breakpoint_on_text.
 - **urlFilter** (string) _(optional)_: Case-insensitive script-URL substring used to narrow matches to a known bundle or domain. It excludes unnamed inline/eval scripts.
 
 ---
 
-### `set_breakpoint_on_text`
+### `set_breakpoint`
 
-**Description:** Sets a restorable URL-backed breakpoint when distinctive code text is known and its runtime values must be observed. Call it directly when the user already supplies precise text plus any URL/occurrence disambiguation; use [`search_in_sources`](#search_in_sources)/[`get_script_source`](#get_script_source) first only when the location is unknown or ambiguous. For an API with no known code location, start with [`list_network_requests`](#list_network_requests) and [`get_request_initiator`](#get_request_initiator) or use [`break_on_xhr`](#break_on_xhr). On a hit, call [`get_paused_info`](#get_paused_info), optionally [`evaluate_script`](#evaluate_script), then [`step`](#step) or resume. Returns the current breakpointId for [`remove_breakpoint`](#remove_breakpoint); list breakpoints again after a rebuilt debugger session, and note that unnamed inline/eval scripts cannot use this URL breakpoint.
+**Description:** Sets a code breakpoint in the selected debugger context using exactly one locator mode: (1) url + lineNumber (+ columnNumber) for a restorable URL-backed breakpoint, (2) scriptId + lineNumber (+ columnNumber) for an inline/eval/VM script (does not survive navigation), or (3) text (+ optional urlFilter, occurrence) matched case-sensitively in loaded scripts. Lines are 1-based; columns are 0-based.
 
 **Parameters:**
 
-- **condition** (string) _(optional)_: Optional simple synchronous expression evaluated in the future call frame; the breakpoint pauses only when it is true. Use it to reduce repeated hits after the location is precise, never for async work, complex discovery, or side effects.
-- **occurrence** (integer) _(optional)_: One-based occurrence among matching loaded-source results (default: 1). Use only after reviewing multiple search matches; urlFilter is usually the more stable disambiguator.
-- **text** (string) **(required)**: Exact case-sensitive source text used to locate the breakpoint, such as a distinctive function declaration, call, or statement. Prefer a snippet confirmed by [`search_in_sources`](#search_in_sources) and avoid common tokens.
-- **urlFilter** (string) _(optional)_: Case-insensitive URL substring that limits candidate scripts. Use the URL from [`search_in_sources`](#search_in_sources)/[`get_script_source`](#get_script_source) to avoid the same text in unrelated bundles.
+- **columnNumber** (integer) _(optional)_: Zero-based column number (default: 0 in url/scriptId mode). Invalid with text.
+- **condition** (string) _(optional)_: Optional synchronous JS expression evaluated at the breakpoint; pauses only when truthy.
+- **lineNumber** (integer) _(optional)_: One-based line number. Required with url or scriptId; invalid with text.
+- **occurrence** (integer) _(optional)_: One-based match occurrence in text mode (default: 1). Invalid unless text is provided.
+- **scriptId** (string) _(optional)_: Debugger-context script ID (supports inline/eval/VM scripts; invalidated on navigation). Requires lineNumber. Mutually exclusive with url, text, urlFilter, and occurrence.
+- **text** (string) _(optional)_: Exact case-sensitive source text to locate and break on. Mutually exclusive with url, scriptId, lineNumber, and columnNumber.
+- **url** (string) _(optional)_: Exact script URL for a restorable URL-backed breakpoint. Requires lineNumber. Mutually exclusive with scriptId, text, urlFilter, and occurrence.
+- **urlFilter** (string) _(optional)_: Case-insensitive URL substring limiting candidate scripts in text mode. Invalid unless text is provided.
 
 ---
 

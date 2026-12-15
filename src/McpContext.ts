@@ -29,6 +29,7 @@ import {CLOSE_PAGE_ERROR} from './tools/ToolDefinition.js';
 import type {
   Context,
   DevToolsData,
+  InitScriptEntry,
   ToolCapability,
 } from './tools/ToolDefinition.js';
 import {WaitForHelper} from './WaitForHelper.js';
@@ -71,6 +72,7 @@ export class McpContext implements Context {
     Page,
     Map<number, {version: number; summary: TrafficSummary}>
   >();
+  #initScripts = new WeakMap<Page, Map<string, InitScriptEntry>>();
 
   private constructor(browserContext: BrowserContext, logger: Debugger) {
     this.browserContext = browserContext;
@@ -321,6 +323,78 @@ export class McpContext implements Context {
     const page = this.getSelectedPage();
     const session = await this.sessionProvider.getSession(page);
     await session.send('Runtime.terminateExecution');
+  }
+
+  async addInitScript(source: string, name?: string): Promise<InitScriptEntry> {
+    const page = this.getSelectedPage();
+    const session = await this.sessionProvider.getSession(page);
+    const result = (await session.send(
+      'Page.addScriptToEvaluateOnNewDocument',
+      {
+        source,
+      },
+    )) as {identifier: string};
+    const entry: InitScriptEntry = {
+      id: result.identifier,
+      ...(name ? {name} : {}),
+      source,
+      createdAt: Date.now(),
+    };
+    let pageScripts = this.#initScripts.get(page);
+    if (!pageScripts) {
+      pageScripts = new Map();
+      this.#initScripts.set(page, pageScripts);
+    }
+    pageScripts.set(entry.id, entry);
+    return entry;
+  }
+
+  listInitScripts(): InitScriptEntry[] {
+    const page = this.getSelectedPage();
+    const pageScripts = this.#initScripts.get(page);
+    return pageScripts ? Array.from(pageScripts.values()) : [];
+  }
+
+  async removeInitScript(id: string): Promise<void> {
+    const page = this.getSelectedPage();
+    const pageScripts = this.#initScripts.get(page);
+    if (!pageScripts?.has(id)) {
+      throw new ToolError(
+        'NOT_FOUND',
+        `Init script "${id}" was not found on the selected page.`,
+      );
+    }
+    const session = await this.sessionProvider.getSession(page);
+    await session.send('Page.removeScriptToEvaluateOnNewDocument', {
+      identifier: id,
+    });
+    pageScripts.delete(id);
+  }
+
+  async clearInitScripts(): Promise<{
+    removedIds: string[];
+    failedIds: string[];
+  }> {
+    const page = this.getSelectedPage();
+    const pageScripts = this.#initScripts.get(page);
+    if (!pageScripts || pageScripts.size === 0) {
+      return {removedIds: [], failedIds: []};
+    }
+    const session = await this.sessionProvider.getSession(page);
+    const removedIds: string[] = [];
+    const failedIds: string[] = [];
+    for (const id of [...pageScripts.keys()]) {
+      try {
+        await session.send('Page.removeScriptToEvaluateOnNewDocument', {
+          identifier: id,
+        });
+        pageScripts.delete(id);
+        removedIds.push(id);
+      } catch {
+        failedIds.push(id);
+      }
+    }
+    return {removedIds, failedIds};
   }
 
   getNetworkRequestById(reqid: number): HTTPRequest {

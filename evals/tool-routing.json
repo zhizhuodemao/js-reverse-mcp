@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "expectedToolCount": 28,
+  "expectedToolCount": 32,
   "cases": [
     {
       "id": "list-script-urls",
@@ -86,11 +86,22 @@
       "id": "break-on-code-text",
       "category": "initiator_breakpoint",
       "prompt": "Set a breakpoint on the second occurrence of generateSignature( inside scripts whose URL contains app.min.js.",
-      "expectedTool": "set_breakpoint_on_text",
+      "expectedTool": "set_breakpoint",
       "expectedArgs": {
         "text": "generateSignature(",
         "urlFilter": "app.min.js",
         "occurrence": 2
+      }
+    },
+    {
+      "id": "break-on-coordinates",
+      "category": "initiator_breakpoint",
+      "prompt": "Set a breakpoint at line 42, column 12 of https://example.com/static/app.js.",
+      "expectedTool": "set_breakpoint",
+      "expectedArgs": {
+        "url": "https://example.com/static/app.js",
+        "lineNumber": 42,
+        "columnNumber": 12
       }
     },
     {
@@ -239,6 +250,34 @@
       "prompt": "Inspect the headers and body preview of captured HTTP request reqid 18.",
       "expectedTool": "get_network_request",
       "expectedArgs": {"reqid": 18}
+    },
+    {
+      "id": "list-effective-cookies",
+      "category": "cookie_network",
+      "prompt": "List all current cookies effective for this page, including HttpOnly cookies.",
+      "expectedTool": "list_cookies",
+      "expectedArgs": {}
+    },
+    {
+      "id": "register-init-script",
+      "category": "initiator_breakpoint",
+      "prompt": "Register a pre-load script `window.__hooked = true;` to execute before page scripts on future reloads of the selected page.",
+      "expectedTool": "add_init_script",
+      "expectedArgs": {"source": "window.__hooked = true;"}
+    },
+    {
+      "id": "list-init-scripts",
+      "category": "initiator_breakpoint",
+      "prompt": "List all pre-load init scripts currently registered on the selected page.",
+      "expectedTool": "list_init_scripts",
+      "expectedArgs": {}
+    },
+    {
+      "id": "remove-init-script",
+      "category": "destructive_actions",
+      "prompt": "Remove the registered pre-load init script with id 3 from the selected page.",
+      "expectedTool": "remove_init_script",
+      "expectedArgs": {"id": "3"}
     }
   ]
 }

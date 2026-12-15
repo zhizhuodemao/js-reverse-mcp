@@ -212,7 +212,13 @@ export const listBreakpoints = defineTool({
       if (entry.kind === 'code') {
         const bp = entry.breakpoint;
         response.appendResponseLine(`- ID: ${bp.breakpointId}`);
-        response.appendResponseLine(`  URL: ${bp.url}`);
+        if (bp.url) {
+          response.appendResponseLine(`  URL: ${bp.url}`);
+        } else if (bp.scriptId) {
+          response.appendResponseLine(
+            `  Script ID: ${bp.scriptId} (inline/eval, not restorable)`,
+          );
+        }
         response.appendResponseLine(
           `  Line: ${bp.lineNumber + 1}, Column: ${bp.columnNumber}`,
         );
@@ -238,10 +244,12 @@ export const listBreakpoints = defineTool({
           ? {
               kind: 'code',
               breakpointId: entry.breakpoint.breakpointId,
-              url: entry.breakpoint.url,
+              url: entry.breakpoint.url || null,
+              scriptId: entry.breakpoint.scriptId ?? null,
               lineNumber: entry.breakpoint.lineNumber + 1,
               columnNumber: entry.breakpoint.columnNumber,
               condition: entry.breakpoint.condition ?? null,
+              restorable: Boolean(entry.breakpoint.url),
             }
           : {kind: 'xhr', url: entry.url},
       ),
@@ -251,166 +259,295 @@ export const listBreakpoints = defineTool({
 });
 
 /**
- * Set a breakpoint on specific code text (function name, statement, etc.)
- * Combines search + locate + set breakpoint in one step.
+ * Set a code breakpoint by exact URL location, debugger scriptId location
+ * (for inline/eval/VM scripts), or exact source text match.
  */
-export const setBreakpointOnText = defineTool({
-  name: 'set_breakpoint_on_text',
+export const setBreakpoint = defineTool({
+  name: 'set_breakpoint',
   description:
-    'Sets a restorable URL-backed breakpoint when distinctive code text is known and its runtime values must be observed. Call it directly when the user already supplies precise text plus any URL/occurrence disambiguation; use search_in_sources/get_script_source first only when the location is unknown or ambiguous. For an API with no known code location, start with list_network_requests and get_request_initiator or use break_on_xhr. On a hit, call get_paused_info, optionally evaluate_script, then step or resume. Returns the current breakpointId for remove_breakpoint; list breakpoints again after a rebuilt debugger session, and note that unnamed inline/eval scripts cannot use this URL breakpoint.',
+    'Sets a code breakpoint in the selected debugger context using exactly one locator mode: (1) url + lineNumber (+ columnNumber) for a restorable URL-backed breakpoint, (2) scriptId + lineNumber (+ columnNumber) for an inline/eval/VM script (does not survive navigation), or (3) text (+ optional urlFilter, occurrence) matched case-sensitively in loaded scripts. Lines are 1-based; columns are 0-based.',
   annotations: {
-    title: 'Set Breakpoint on Text',
+    title: 'Set Breakpoint',
     category: ToolCategory.REVERSE_ENGINEERING,
     readOnlyHint: false,
   },
   capabilities: ['debugger'],
   outputSchema: createToolOutputSchema({
     breakpointId: zod.string(),
-    url: zod.string(),
+    url: zod.string().nullable(),
+    scriptId: zod.string().nullable(),
     lineNumber: zod.number().int(),
     columnNumber: zod.number().int(),
     condition: zod.string().nullable(),
+    restorable: zod.boolean(),
   }),
   schema: {
+    url: zod
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'Exact script URL for a restorable URL-backed breakpoint. Requires lineNumber. Mutually exclusive with scriptId, text, urlFilter, and occurrence.',
+      ),
+    scriptId: zod
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'Debugger-context script ID (supports inline/eval/VM scripts; invalidated on navigation). Requires lineNumber. Mutually exclusive with url, text, urlFilter, and occurrence.',
+      ),
+    lineNumber: zod
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        'One-based line number. Required with url or scriptId; invalid with text.',
+      ),
+    columnNumber: zod
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Zero-based column number (default: 0 in url/scriptId mode). Invalid with text.',
+      ),
     text: zod
       .string()
+      .min(1)
+      .optional()
       .describe(
-        'Exact case-sensitive source text used to locate the breakpoint, such as a distinctive function declaration, call, or statement. Prefer a snippet confirmed by search_in_sources and avoid common tokens.',
+        'Exact case-sensitive source text to locate and break on. Mutually exclusive with url, scriptId, lineNumber, and columnNumber.',
       ),
     urlFilter: zod
       .string()
       .optional()
       .describe(
-        'Case-insensitive URL substring that limits candidate scripts. Use the URL from search_in_sources/get_script_source to avoid the same text in unrelated bundles.',
+        'Case-insensitive URL substring limiting candidate scripts in text mode. Invalid unless text is provided.',
       ),
     occurrence: zod
       .number()
       .int()
       .positive()
       .optional()
-      .default(1)
       .describe(
-        'One-based occurrence among matching loaded-source results (default: 1). Use only after reviewing multiple search matches; urlFilter is usually the more stable disambiguator.',
+        'One-based match occurrence in text mode (default: 1). Invalid unless text is provided.',
       ),
     condition: zod
       .string()
       .optional()
       .describe(
-        'Optional simple synchronous expression evaluated in the future call frame; the breakpoint pauses only when it is true. Use it to reduce repeated hits after the location is precise, never for async work, complex discovery, or side effects.',
+        'Optional synchronous JS expression evaluated at the breakpoint; pauses only when truthy.',
       ),
   },
   handler: async (request, response, context) => {
     const debugger_ = context.debuggerContext;
-
     requireDebuggerEnabled(debugger_);
 
-    const {text, urlFilter, occurrence, condition} = request.params;
+    const {
+      url,
+      scriptId,
+      lineNumber,
+      columnNumber,
+      text,
+      urlFilter,
+      occurrence,
+      condition,
+    } = request.params;
 
-    try {
-      // Step 1: Search for the text in matching scripts
-      const searchResult = await debugger_.searchInScripts(text, {
-        caseSensitive: true,
-        isRegex: false,
-        urlFilter,
-      });
+    const locatorCount =
+      Number(url !== undefined) +
+      Number(scriptId !== undefined) +
+      Number(text !== undefined);
+    if (locatorCount !== 1) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'Provide exactly one locator mode: url (+ lineNumber), scriptId (+ lineNumber), or text.',
+      );
+    }
 
-      // Apply URL filter defensively in case a custom/mocked searchInScripts
-      // ignores urlFilter.
-      let matches = searchResult.matches;
-      if (urlFilter) {
-        const lowerFilter = urlFilter.toLowerCase();
-        matches = matches.filter(
-          m => m.url && m.url.toLowerCase().includes(lowerFilter),
-        );
-        if (matches.length === 0) {
-          throw new ToolError(
-            'NOT_FOUND',
-            `"${text}" was not found in scripts matching "${urlFilter}".`,
-          );
-        }
-      } else if (matches.length === 0) {
-        throw new ToolError(
-          'NOT_FOUND',
-          `"${text}" was not found in any loaded script.`,
-        );
-      }
-
-      // Get the specified occurrence
-      if (occurrence > matches.length) {
+    if (url !== undefined || scriptId !== undefined) {
+      if (lineNumber === undefined) {
         throw new ToolError(
           'INVALID_ARGUMENT',
-          `Only ${matches.length} occurrence(s) found, but occurrence ${occurrence} was requested.`,
+          'lineNumber is required when url or scriptId is provided.',
         );
       }
-
-      const match = matches[occurrence - 1];
-      const script = debugger_.getScriptById(match.scriptId);
-      const url = script?.url || match.url;
-
-      if (!url) {
+      if (urlFilter !== undefined || occurrence !== undefined) {
         throw new ToolError(
-          'PRECONDITION_FAILED',
-          'Cannot set breakpoint: script has no URL (inline script).',
+          'INVALID_ARGUMENT',
+          'urlFilter and occurrence are only valid in text mode.',
         );
       }
+    } else if (lineNumber !== undefined || columnNumber !== undefined) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'lineNumber and columnNumber cannot be combined with text.',
+      );
+    }
 
-      // Step 2: Get exact column position by searching in the script source
-      const result = await debugger_.getScriptSource(match.scriptId);
-      const source = result.scriptSource;
-      let columnNumber = 0;
+    try {
+      let breakpointInfo;
+      let resolvedUrl: string | null = null;
+      let resolvedScriptId: string | null = null;
+      let zeroBasedLine: number;
+      let zeroBasedCol: number;
+      let contextLine: string | undefined;
+      let highlightLen = 1;
 
-      // For minified files, find exact column
-      const lines = source.split('\n');
-      if (match.lineNumber < lines.length) {
-        const lineContent = lines[match.lineNumber];
-        const colPos = lineContent.indexOf(text);
-        if (colPos >= 0) {
-          columnNumber = colPos;
+      if (url !== undefined) {
+        zeroBasedLine = lineNumber! - 1;
+        zeroBasedCol = columnNumber ?? 0;
+        breakpointInfo = await debugger_.setBreakpoint(
+          url,
+          zeroBasedLine,
+          zeroBasedCol,
+          condition,
+        );
+        resolvedUrl = url;
+        resolvedScriptId = breakpointInfo.locations[0]?.scriptId ?? null;
+        if (resolvedScriptId) {
+          try {
+            const src = await debugger_.getScriptSource(resolvedScriptId);
+            contextLine = src.scriptSource.split('\n')[zeroBasedLine];
+          } catch {
+            // Optional preview only.
+          }
+        }
+      } else if (scriptId !== undefined) {
+        zeroBasedLine = lineNumber! - 1;
+        zeroBasedCol = columnNumber ?? 0;
+        breakpointInfo = await debugger_.setBreakpointByScriptId(
+          scriptId,
+          zeroBasedLine,
+          zeroBasedCol,
+          condition,
+        );
+        resolvedScriptId = scriptId;
+        resolvedUrl = breakpointInfo.url || null;
+        zeroBasedLine = breakpointInfo.lineNumber;
+        zeroBasedCol = breakpointInfo.columnNumber;
+        try {
+          const src = await debugger_.getScriptSource(scriptId);
+          contextLine = src.scriptSource.split('\n')[zeroBasedLine];
+        } catch {
+          // Optional preview only.
+        }
+      } else {
+        const searchText = text!;
+        highlightLen = searchText.length;
+        const targetOccurrence = occurrence ?? 1;
+        const searchResult = await debugger_.searchInScripts(searchText, {
+          caseSensitive: true,
+          isRegex: false,
+          urlFilter,
+        });
+
+        let matches = searchResult.matches;
+        if (urlFilter) {
+          const lowerFilter = urlFilter.toLowerCase();
+          matches = matches.filter(
+            m => m.url && m.url.toLowerCase().includes(lowerFilter),
+          );
+          if (matches.length === 0) {
+            throw new ToolError(
+              'NOT_FOUND',
+              `"${searchText}" was not found in scripts matching "${urlFilter}".`,
+            );
+          }
+        } else if (matches.length === 0) {
+          throw new ToolError(
+            'NOT_FOUND',
+            `"${searchText}" was not found in any loaded script.`,
+          );
+        }
+
+        if (targetOccurrence > matches.length) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            `Only ${matches.length} occurrence(s) found, but occurrence ${targetOccurrence} was requested.`,
+          );
+        }
+
+        const match = matches[targetOccurrence - 1];
+        const script = debugger_.getScriptById(match.scriptId);
+        const matchUrl = script?.url || match.url || '';
+        const src = await debugger_.getScriptSource(match.scriptId);
+        const lines = src.scriptSource.split('\n');
+        zeroBasedLine = match.lineNumber;
+        zeroBasedCol = 0;
+        if (zeroBasedLine < lines.length) {
+          contextLine = lines[zeroBasedLine];
+          const colPos = contextLine.indexOf(searchText);
+          if (colPos >= 0) {
+            zeroBasedCol = colPos;
+          }
+        }
+
+        if (matchUrl) {
+          breakpointInfo = await debugger_.setBreakpoint(
+            matchUrl,
+            zeroBasedLine,
+            zeroBasedCol,
+            condition,
+          );
+          resolvedUrl = matchUrl;
+          resolvedScriptId = match.scriptId;
+        } else {
+          breakpointInfo = await debugger_.setBreakpointByScriptId(
+            match.scriptId,
+            zeroBasedLine,
+            zeroBasedCol,
+            condition,
+          );
+          resolvedUrl = null;
+          resolvedScriptId = match.scriptId;
+          zeroBasedLine = breakpointInfo.lineNumber;
+          zeroBasedCol = breakpointInfo.columnNumber;
         }
       }
 
-      // Step 3: Set the breakpoint
-      const breakpointInfo = await debugger_.setBreakpoint(
-        url,
-        match.lineNumber,
-        columnNumber,
-        condition,
-      );
-
+      const restorable = Boolean(resolvedUrl);
       response.appendResponseLine('Breakpoint set:');
       response.appendResponseLine(`- ID: ${breakpointInfo.breakpointId}`);
-      response.appendResponseLine(`- URL: ${url}`);
+      if (resolvedUrl) {
+        response.appendResponseLine(`- URL: ${resolvedUrl}`);
+      } else if (resolvedScriptId) {
+        response.appendResponseLine(
+          `- Script ID: ${resolvedScriptId} (inline/eval; does not survive navigation)`,
+        );
+      }
       response.appendResponseLine(
-        `- Line: ${match.lineNumber + 1}, Column: ${columnNumber}`,
+        `- Line: ${zeroBasedLine + 1}, Column: ${zeroBasedCol}`,
       );
       if (condition) {
         response.appendResponseLine(`- Condition: ${condition}`);
       }
 
-      // Show context
-      const contextStart = Math.max(0, columnNumber - 50);
-      const contextEnd = Math.min(
-        lines[match.lineNumber].length,
-        columnNumber + text.length + 50,
-      );
-      const preview = lines[match.lineNumber].substring(
-        contextStart,
-        contextEnd,
-      );
-      const prefix = contextStart > 0 ? '...' : '';
-      const suffix = contextEnd < lines[match.lineNumber].length ? '...' : '';
+      if (contextLine !== undefined) {
+        const contextStart = Math.max(0, zeroBasedCol - 50);
+        const contextEnd = Math.min(
+          contextLine.length,
+          zeroBasedCol + highlightLen + 50,
+        );
+        const preview = contextLine.substring(contextStart, contextEnd);
+        const prefix = contextStart > 0 ? '...' : '';
+        const suffix = contextEnd < contextLine.length ? '...' : '';
+        response.appendResponseLine('');
+        response.appendResponseLine('Context:');
+        response.appendResponseLine('```javascript');
+        response.appendResponseLine(`${prefix}${preview}${suffix}`);
+        response.appendResponseLine('```');
+      }
 
-      response.appendResponseLine('');
-      response.appendResponseLine('Context:');
-      response.appendResponseLine('```javascript');
-      response.appendResponseLine(`${prefix}${preview}${suffix}`);
-      response.appendResponseLine('```');
       response.setStructuredContent({
         breakpointId: breakpointInfo.breakpointId,
-        url,
-        lineNumber: match.lineNumber + 1,
-        columnNumber,
+        url: resolvedUrl,
+        scriptId: resolvedScriptId,
+        lineNumber: zeroBasedLine + 1,
+        columnNumber: zeroBasedCol,
         condition: condition ?? null,
+        restorable,
       });
     } catch (error) {
       throwToolFailure('CDP_ERROR', 'Failed to set breakpoint', error);

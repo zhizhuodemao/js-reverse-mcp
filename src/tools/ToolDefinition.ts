@@ -101,6 +101,13 @@ export interface DevToolsData {
   cdpBackendNodeId?: number;
 }
 
+export interface InitScriptEntry {
+  id: string;
+  name?: string;
+  source: string;
+  createdAt: number;
+}
+
 export interface Response {
   appendResponseLine(value: string): void;
   setStructuredContent(value: Record<string, unknown>): void;
@@ -123,6 +130,10 @@ export type Context = Readonly<{
   selectPage(page: Page): Promise<void>;
   stopPageLoading(page: Page): Promise<void>;
   terminateExecution(): Promise<void>;
+  addInitScript(source: string, name?: string): Promise<InitScriptEntry>;
+  listInitScripts(): InitScriptEntry[];
+  removeInitScript(id: string): Promise<void>;
+  clearInitScripts(): Promise<{removedIds: string[]; failedIds: string[]}>;
   reinitDebugger(): Promise<void>;
   saveTemporaryFile(
     data: Uint8Array<ArrayBufferLike>,
