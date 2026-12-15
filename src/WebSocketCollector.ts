@@ -13,6 +13,7 @@ import type {CdpSessionProvider} from './CdpSessionProvider.js';
 import {logger} from './logger.js';
 import type {RequestInitiator} from './PageCollector.js';
 import type {BrowserContext, Frame, Page} from './third_party/index.js';
+import {createPositiveIdGenerator} from './utils/idGenerator.js';
 
 /**
  * WebSocket connection status.
@@ -76,16 +77,6 @@ const stableIdSymbol = Symbol('wsStableIdSymbol');
 type WebSocketDataWithId = WebSocketData & {
   [stableIdSymbol]?: number;
 };
-
-function createIdGenerator() {
-  let i = 1;
-  return () => {
-    if (i === Number.MAX_SAFE_INTEGER) {
-      i = 1;
-    }
-    return i++;
-  };
-}
 
 /**
  * Collector for WebSocket connections and messages.
@@ -240,7 +231,7 @@ export class WebSocketCollector {
   }
 
   async #initializePage(page: Page): Promise<void> {
-    const idGenerator = createIdGenerator();
+    const idGenerator = createPositiveIdGenerator();
     this.#idGenerators.set(page, idGenerator);
 
     const storedLists: WebSocketDataWithId[][] = [[]];

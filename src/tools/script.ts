@@ -397,7 +397,8 @@ export const evaluateScript = defineTool({
       const pausedState = debugger_.getPausedState();
       const frameIdx = frameIndex ?? 0;
       if (frameIdx < 0 || frameIdx >= pausedState.callFrames.length) {
-        throw new Error(
+        throw new ToolError(
+          'INVALID_ARGUMENT',
           `frameIndex ${frameIdx} is out of range (0-${pausedState.callFrames.length - 1})`,
         );
       }

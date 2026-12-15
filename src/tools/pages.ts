@@ -237,7 +237,10 @@ export const navigatePage = defineTool({
     };
 
     if (!request.params.type && !request.params.url) {
-      throw new Error('Either URL or a type is required.');
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'Either URL or a type is required.',
+      );
     }
 
     if (!request.params.type) {
@@ -273,147 +276,86 @@ export const navigatePage = defineTool({
     // Use plain navigation without waitForEventsAfterAction to avoid creating
     // a CDP session during navigation. Anti-bot systems detect the extra
     // CDP session that WaitForHelper creates (Page.frameStartedNavigating listener).
-    let navigationCompleted = false;
+    interface NavigationSpec {
+      execute: () => Promise<unknown>;
+      onCompleteLine: () => string;
+      pausedLine: string;
+      emptyHistoryError?: string;
+    }
 
-    switch (request.params.type) {
-      case 'url':
-        {
+    const navSpec: NavigationSpec = (() => {
+      switch (request.params.type) {
+        case 'url': {
           const targetUrl = request.params.url!;
-          const result = await waitForNavigationOrPause(
-            page.goto(targetUrl, {
-              ...options,
-              waitUntil: 'domcontentloaded',
-              referer: DEFAULT_REFERER,
-            }),
-            debugger_,
-            () => context.stopPageLoading(page),
-          );
-          if (result.status === 'completed') {
-            if (result.value === null) {
-              // Successful same-document and non-HTTP navigations can return
-              // null without replaying scriptParsed for existing scripts.
-              await rebuildScriptsAfterNavigationFailure(context, debugger_);
-            }
-            navigationCompleted = true;
-            response.appendResponseLine(
-              `Successfully navigated to ${targetUrl}.`,
-            );
-            response.appendResponseLine(
-              'Note: Any previously obtained script IDs are now invalid. Use script URLs instead.',
-            );
-          } else if (result.status === 'paused' || debugger_.isPaused()) {
-            response.appendResponseLine(
-              `Navigation to ${targetUrl} started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.`,
-            );
-          } else {
-            await rebuildScriptsAfterNavigationFailure(context, debugger_);
-            throwNavigationFailure(result.error);
-          }
+          return {
+            execute: () =>
+              page.goto(targetUrl, {
+                ...options,
+                waitUntil: 'domcontentloaded',
+                referer: DEFAULT_REFERER,
+              }),
+            onCompleteLine: () => `Successfully navigated to ${targetUrl}.`,
+            pausedLine: `Navigation to ${targetUrl} started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.`,
+          };
         }
-        break;
-      case 'back':
-        {
-          const result = await waitForNavigationOrPause(
-            page.goBack({
-              ...options,
-              waitUntil: 'domcontentloaded',
-            }),
-            debugger_,
-            () => context.stopPageLoading(page),
-          );
-          if (result.status === 'completed') {
-            if (result.value === null) {
-              await rebuildScriptsAfterNavigationFailure(context, debugger_);
-              if (page.url() === urlBeforeNavigation) {
-                throw new ToolError(
-                  'PRECONDITION_FAILED',
-                  'The page has no previous history entry to navigate to.',
-                );
-              }
-            }
-            navigationCompleted = true;
-            response.appendResponseLine(
+        case 'back':
+          return {
+            execute: () =>
+              page.goBack({...options, waitUntil: 'domcontentloaded'}),
+            onCompleteLine: () =>
               `Successfully navigated back to ${page.url()}.`,
-            );
-            response.appendResponseLine(
-              'Note: Any previously obtained script IDs are now invalid. Use script URLs instead.',
-            );
-          } else if (result.status === 'paused' || debugger_.isPaused()) {
-            response.appendResponseLine(
-              `Navigation back started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.`,
-            );
-          } else {
-            await rebuildScriptsAfterNavigationFailure(context, debugger_);
-            throwNavigationFailure(result.error);
-          }
-        }
-        break;
-      case 'forward':
-        {
-          const result = await waitForNavigationOrPause(
-            page.goForward({
-              ...options,
-              waitUntil: 'domcontentloaded',
-            }),
-            debugger_,
-            () => context.stopPageLoading(page),
-          );
-          if (result.status === 'completed') {
-            if (result.value === null) {
-              await rebuildScriptsAfterNavigationFailure(context, debugger_);
-              if (page.url() === urlBeforeNavigation) {
-                throw new ToolError(
-                  'PRECONDITION_FAILED',
-                  'The page has no next history entry to navigate to.',
-                );
-              }
-            }
-            navigationCompleted = true;
-            response.appendResponseLine(
+            pausedLine:
+              'Navigation back started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.',
+            emptyHistoryError:
+              'The page has no previous history entry to navigate to.',
+          };
+        case 'forward':
+          return {
+            execute: () =>
+              page.goForward({...options, waitUntil: 'domcontentloaded'}),
+            onCompleteLine: () =>
               `Successfully navigated forward to ${page.url()}.`,
-            );
-            response.appendResponseLine(
-              'Note: Any previously obtained script IDs are now invalid. Use script URLs instead.',
-            );
-          } else if (result.status === 'paused' || debugger_.isPaused()) {
-            response.appendResponseLine(
-              `Navigation forward started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.`,
-            );
-          } else {
-            await rebuildScriptsAfterNavigationFailure(context, debugger_);
-            throwNavigationFailure(result.error);
-          }
+            pausedLine:
+              'Navigation forward started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.',
+            emptyHistoryError:
+              'The page has no next history entry to navigate to.',
+          };
+        case 'reload':
+          return {
+            execute: () =>
+              page.reload({...options, waitUntil: 'domcontentloaded'}),
+            onCompleteLine: () => 'Successfully reloaded the page.',
+            pausedLine:
+              'Page reload started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.',
+          };
+      }
+    })();
+
+    let navigationCompleted = false;
+    const result = await waitForNavigationOrPause(
+      navSpec.execute(),
+      debugger_,
+      () => context.stopPageLoading(page),
+    );
+    if (result.status === 'completed') {
+      if (result.value === null) {
+        // Same-document or non-HTTP navigations can return null without
+        // replaying scriptParsed for existing scripts.
+        await rebuildScriptsAfterNavigationFailure(context, debugger_);
+        if (navSpec.emptyHistoryError && page.url() === urlBeforeNavigation) {
+          throw new ToolError('PRECONDITION_FAILED', navSpec.emptyHistoryError);
         }
-        break;
-      case 'reload':
-        {
-          const result = await waitForNavigationOrPause(
-            page.reload({
-              ...options,
-              waitUntil: 'domcontentloaded',
-            }),
-            debugger_,
-            () => context.stopPageLoading(page),
-          );
-          if (result.status === 'completed') {
-            if (result.value === null) {
-              await rebuildScriptsAfterNavigationFailure(context, debugger_);
-            }
-            navigationCompleted = true;
-            response.appendResponseLine(`Successfully reloaded the page.`);
-            response.appendResponseLine(
-              'Note: Any previously obtained script IDs are now invalid. Use script URLs instead.',
-            );
-          } else if (result.status === 'paused' || debugger_.isPaused()) {
-            response.appendResponseLine(
-              `Page reload started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.`,
-            );
-          } else {
-            await rebuildScriptsAfterNavigationFailure(context, debugger_);
-            throwNavigationFailure(result.error);
-          }
-        }
-        break;
+      }
+      navigationCompleted = true;
+      response.appendResponseLine(navSpec.onCompleteLine());
+      response.appendResponseLine(
+        'Note: Any previously obtained script IDs are now invalid. Use script URLs instead.',
+      );
+    } else if (result.status === 'paused' || debugger_.isPaused()) {
+      response.appendResponseLine(navSpec.pausedLine);
+    } else {
+      await rebuildScriptsAfterNavigationFailure(context, debugger_);
+      throwNavigationFailure(result.error);
     }
 
     assertBrowserUrlAllowed(page.url());

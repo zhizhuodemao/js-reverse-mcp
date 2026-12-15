@@ -32,6 +32,7 @@ test('select_frame returns structured pagination when no frames exist', async ()
       totalItems: 0,
       totalPages: 1,
       hasNextPage: false,
+      hasPreviousPage: false,
     },
   });
 });

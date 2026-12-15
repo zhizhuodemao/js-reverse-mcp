@@ -8,7 +8,7 @@ import * as prettier from 'prettier';
 
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
-import {paginate} from '../utils/pagination.js';
+import {paginateOrThrow} from '../utils/pagination.js';
 
 import {ToolCategory} from './categories.js';
 import {requireDebuggerEnabled, throwToolFailure} from './debuggerHelpers.js';
@@ -67,25 +67,12 @@ export const listScripts = defineTool({
       scripts = debugger_.getScriptsByUrlPattern(request.params.filter);
     }
 
-    const paginated = paginate(scripts, {
+    const paginated = paginateOrThrow(scripts, {
       pageSize: request.params.pageSize,
       pageIdx: request.params.pageIdx,
     });
-    if (paginated.invalidPage) {
-      throw new ToolError(
-        'INVALID_ARGUMENT',
-        `pageIdx ${request.params.pageIdx} is outside 0-${paginated.totalPages - 1}.`,
-      );
-    }
     const displayScripts = paginated.items;
-    const pagination = {
-      pageIdx: paginated.currentPage,
-      pageSize: request.params.pageSize ?? 20,
-      totalItems: scripts.length,
-      totalPages: paginated.totalPages,
-      hasNextPage: paginated.hasNextPage,
-      hasPreviousPage: paginated.hasPreviousPage,
-    };
+    const pagination = paginated.meta;
 
     if (displayScripts.length === 0) {
       response.appendResponseLine('No scripts found.');
@@ -111,9 +98,9 @@ export const listScripts = defineTool({
       }
       response.appendResponseLine('');
     }
-    if (paginated.hasNextPage) {
+    if (pagination.hasNextPage) {
       response.appendResponseLine(
-        `Next page: pageIdx=${paginated.currentPage + 1}`,
+        `Next page: pageIdx=${pagination.pageIdx + 1}`,
       );
     }
     response.setStructuredContent({

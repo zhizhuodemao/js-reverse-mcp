@@ -5,7 +5,7 @@
  */
 
 import type {DebuggerContext} from '../DebuggerContext.js';
-import type {TrafficSummary} from '../formatters/websocketFormatter.js';
+import type {TrafficSummary} from '../domains/websocket/analyzeTraffic.js';
 import type {RequestInitiator} from '../PageCollector.js';
 import {zod} from '../third_party/index.js';
 import type {Dialog, Frame, HTTPRequest, Page} from '../third_party/index.js';

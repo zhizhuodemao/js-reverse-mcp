@@ -16,6 +16,7 @@ import type {
   Page,
   Response as HTTPResponse,
 } from './third_party/index.js';
+import {createPositiveIdGenerator} from './utils/idGenerator.js';
 
 /**
  * Initiator information for a network request.
@@ -96,16 +97,6 @@ function removePageListener(
 ): void {
   const offPageEvent = page.off.bind(page) as unknown as PageEventRegistrar;
   offPageEvent(name, listener);
-}
-
-function createIdGenerator() {
-  let i = 1;
-  return () => {
-    if (i === Number.MAX_SAFE_INTEGER) {
-      i = 1;
-    }
-    return i++;
-  };
 }
 
 export const stableIdSymbol = Symbol('stableIdSymbol');
@@ -241,7 +232,7 @@ export class PageCollector<T> {
     if (this.storage.has(page)) {
       return;
     }
-    const idGenerator = createIdGenerator();
+    const idGenerator = createPositiveIdGenerator();
     const storedLists: Array<Array<WithSymbolId<T>>> = [[]];
     this.storage.set(page, storedLists);
     const onClose = () => this.cleanupPageDestroyed(page);

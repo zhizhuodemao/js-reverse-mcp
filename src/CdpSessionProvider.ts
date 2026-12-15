@@ -16,18 +16,36 @@ interface PendingSession {
   promise: Promise<CDPSession>;
 }
 
+interface SessionCache<Target extends object> {
+  sessions: WeakMap<Target, CDPSession>;
+  pending: WeakMap<Target, PendingSession>;
+}
+
+function createSessionCache<Target extends object>(): SessionCache<Target> {
+  return {
+    sessions: new WeakMap<Target, CDPSession>(),
+    pending: new WeakMap<Target, PendingSession>(),
+  };
+}
+
+function isPageTarget(pageOrFrame: Page | Frame): pageOrFrame is Page {
+  return (
+    'context' in pageOrFrame &&
+    typeof pageOrFrame.context === 'function' &&
+    'mainFrame' in pageOrFrame
+  );
+}
+
 /**
  * CDP Session cache layer for Playwright/Patchright.
  *
- * In Puppeteer, `page._client()` is synchronous and returns the same session.
- * In Playwright, `page.context().newCDPSession(page)` is async and creates
- * a new session each time. This provider caches sessions per Page/Frame.
+ * In Playwright, `context.newCDPSession(target)` is async and creates a new
+ * session each time. This provider caches and deduplicates sessions per
+ * Page/Frame.
  */
 export class CdpSessionProvider {
-  #pageSessions = new WeakMap<Page, CDPSession>();
-  #frameSessions = new WeakMap<Frame, CDPSession>();
-  #pendingPageSessions = new WeakMap<Page, PendingSession>();
-  #pendingFrameSessions = new WeakMap<Frame, PendingSession>();
+  #pageCache = createSessionCache<Page>();
+  #frameCache = createSessionCache<Frame>();
   #context: BrowserContext;
 
   constructor(context: BrowserContext) {
@@ -35,88 +53,25 @@ export class CdpSessionProvider {
   }
 
   /**
-   * Get a cached CDP session for a page, creating one if needed.
+   * Get a cached CDP session for a page or OOPIF frame, creating one if needed.
    */
   getSession(pageOrFrame: Page): Promise<CDPSession>;
   getSession(pageOrFrame: Frame): Promise<CDPSession>;
   getSession(pageOrFrame: Page | Frame): Promise<CDPSession> {
-    // Check if it's a Page (has context() method that returns BrowserContext)
-    if ('context' in pageOrFrame && typeof pageOrFrame.context === 'function') {
-      // It could be either Page or Frame - check for mainFrame to distinguish
-      if ('mainFrame' in pageOrFrame) {
-        return this.#getPageSession(pageOrFrame as Page);
-      }
+    if (isPageTarget(pageOrFrame)) {
+      return this.#getOrCreate(
+        this.#pageCache,
+        pageOrFrame,
+        () => this.#context.newCDPSession(pageOrFrame),
+        'CDP page session creation was invalidated',
+      );
     }
-    return this.#getFrameSession(pageOrFrame as Frame);
-  }
-
-  #getPageSession(page: Page): Promise<CDPSession> {
-    const cached = this.#pageSessions.get(page);
-    if (cached) {
-      return Promise.resolve(cached);
-    }
-    const existing = this.#pendingPageSessions.get(page);
-    if (existing) {
-      return existing.promise;
-    }
-
-    const operation = this.#context.newCDPSession(page);
-    const pending: PendingSession = {invalidated: false, promise: operation};
-    const promise = operation
-      .then(async session => {
-        if (
-          pending.invalidated ||
-          this.#pendingPageSessions.get(page) !== pending
-        ) {
-          await session.detach().catch(() => undefined);
-          throw new Error('CDP page session creation was invalidated');
-        }
-        this.#pageSessions.set(page, session);
-        return session;
-      })
-      .finally(() => {
-        if (this.#pendingPageSessions.get(page) === pending) {
-          this.#pendingPageSessions.delete(page);
-        }
-      });
-    pending.promise = promise;
-    this.#pendingPageSessions.set(page, pending);
-    return promise;
-  }
-
-  #getFrameSession(frame: Frame): Promise<CDPSession> {
-    const cached = this.#frameSessions.get(frame);
-    if (cached) {
-      return Promise.resolve(cached);
-    }
-    const existing = this.#pendingFrameSessions.get(frame);
-    if (existing) {
-      return existing.promise;
-    }
-
-    // Playwright's newCDPSession accepts Frame directly for OOPIFs.
-    const operation = this.#context.newCDPSession(frame);
-    const pending: PendingSession = {invalidated: false, promise: operation};
-    const promise = operation
-      .then(async session => {
-        if (
-          pending.invalidated ||
-          this.#pendingFrameSessions.get(frame) !== pending
-        ) {
-          await session.detach().catch(() => undefined);
-          throw new Error('CDP frame session creation was invalidated');
-        }
-        this.#frameSessions.set(frame, session);
-        return session;
-      })
-      .finally(() => {
-        if (this.#pendingFrameSessions.get(frame) === pending) {
-          this.#pendingFrameSessions.delete(frame);
-        }
-      });
-    pending.promise = promise;
-    this.#pendingFrameSessions.set(frame, pending);
-    return promise;
+    return this.#getOrCreate(
+      this.#frameCache,
+      pageOrFrame,
+      () => this.#context.newCDPSession(pageOrFrame),
+      'CDP frame session creation was invalidated',
+    );
   }
 
   /**
@@ -124,28 +79,62 @@ export class CdpSessionProvider {
    * Call this when the page/frame is closed or navigated.
    */
   invalidate(pageOrFrame: Page | Frame): void {
-    if ('mainFrame' in pageOrFrame) {
-      const pending = this.#pendingPageSessions.get(pageOrFrame as Page);
-      if (pending) {
-        pending.invalidated = true;
-        this.#pendingPageSessions.delete(pageOrFrame as Page);
-      }
-      const session = this.#pageSessions.get(pageOrFrame as Page);
-      if (session) {
-        void session.detach().catch(() => undefined);
-        this.#pageSessions.delete(pageOrFrame as Page);
-      }
+    if (isPageTarget(pageOrFrame)) {
+      this.#invalidateTarget(this.#pageCache, pageOrFrame);
     } else {
-      const pending = this.#pendingFrameSessions.get(pageOrFrame as Frame);
-      if (pending) {
-        pending.invalidated = true;
-        this.#pendingFrameSessions.delete(pageOrFrame as Frame);
-      }
-      const session = this.#frameSessions.get(pageOrFrame as Frame);
-      if (session) {
-        void session.detach().catch(() => undefined);
-        this.#frameSessions.delete(pageOrFrame as Frame);
-      }
+      this.#invalidateTarget(this.#frameCache, pageOrFrame);
+    }
+  }
+
+  #getOrCreate<Target extends object>(
+    cache: SessionCache<Target>,
+    target: Target,
+    create: () => Promise<CDPSession>,
+    invalidatedMessage: string,
+  ): Promise<CDPSession> {
+    const cached = cache.sessions.get(target);
+    if (cached) {
+      return Promise.resolve(cached);
+    }
+    const existing = cache.pending.get(target);
+    if (existing) {
+      return existing.promise;
+    }
+
+    const operation = create();
+    const pending: PendingSession = {invalidated: false, promise: operation};
+    const promise = operation
+      .then(async session => {
+        if (pending.invalidated || cache.pending.get(target) !== pending) {
+          await session.detach().catch(() => undefined);
+          throw new Error(invalidatedMessage);
+        }
+        cache.sessions.set(target, session);
+        return session;
+      })
+      .finally(() => {
+        if (cache.pending.get(target) === pending) {
+          cache.pending.delete(target);
+        }
+      });
+    pending.promise = promise;
+    cache.pending.set(target, pending);
+    return promise;
+  }
+
+  #invalidateTarget<Target extends object>(
+    cache: SessionCache<Target>,
+    target: Target,
+  ): void {
+    const pending = cache.pending.get(target);
+    if (pending) {
+      pending.invalidated = true;
+      cache.pending.delete(target);
+    }
+    const session = cache.sessions.get(target);
+    if (session) {
+      void session.detach().catch(() => undefined);
+      cache.sessions.delete(target);
     }
   }
 }

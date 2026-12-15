@@ -6,7 +6,7 @@
 
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
-import {paginate} from '../utils/pagination.js';
+import {paginateOrThrow} from '../utils/pagination.js';
 
 import {ToolCategory} from './categories.js';
 import {requireDebuggerEnabled, throwToolFailure} from './debuggerHelpers.js';
@@ -180,24 +180,11 @@ export const listBreakpoints = defineTool({
       ...xhrBreakpoints.map(url => ({kind: 'xhr' as const, url})),
     ];
 
-    const paginated = paginate(entries, {
+    const paginated = paginateOrThrow(entries, {
       pageSize: request.params.pageSize,
       pageIdx: request.params.pageIdx,
     });
-    if (paginated.invalidPage) {
-      throw new ToolError(
-        'INVALID_ARGUMENT',
-        `pageIdx ${request.params.pageIdx} is outside 0-${paginated.totalPages - 1}.`,
-      );
-    }
-    const pagination = {
-      pageIdx: paginated.currentPage,
-      pageSize: request.params.pageSize ?? 20,
-      totalItems: entries.length,
-      totalPages: paginated.totalPages,
-      hasNextPage: paginated.hasNextPage,
-      hasPreviousPage: paginated.hasPreviousPage,
-    };
+    const pagination = paginated.meta;
 
     if (breakpoints.length === 0 && xhrBreakpoints.length === 0) {
       response.appendResponseLine('No active breakpoints.');
@@ -231,9 +218,9 @@ export const listBreakpoints = defineTool({
         response.appendResponseLine(`- XHR URL contains: ${entry.url}`);
       }
     }
-    if (paginated.hasNextPage) {
+    if (pagination.hasNextPage) {
       response.appendResponseLine(
-        `Next page: pageIdx=${paginated.currentPage + 1}`,
+        `Next page: pageIdx=${pagination.pageIdx + 1}`,
       );
     }
     response.setStructuredContent({
@@ -374,7 +361,7 @@ export const setBreakpointOnText = defineTool({
         condition,
       );
 
-      response.appendResponseLine(`✅ Breakpoint set successfully!`);
+      response.appendResponseLine('Breakpoint set:');
       response.appendResponseLine(`- ID: ${breakpointInfo.breakpointId}`);
       response.appendResponseLine(`- URL: ${url}`);
       response.appendResponseLine(
@@ -453,7 +440,7 @@ export const breakOnXhr = defineTool({
     try {
       await debugger_.setXHRBreakpoint(url);
       response.appendResponseLine(
-        `✅ XHR breakpoint set for URLs containing: "${url}"`,
+        `XHR breakpoint set for URLs containing: "${url}"`,
       );
       response.appendResponseLine(
         'Debugger will pause when a matching XHR/Fetch request is made.',

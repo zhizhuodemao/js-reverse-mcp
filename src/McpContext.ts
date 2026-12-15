@@ -12,7 +12,7 @@ import path from 'node:path';
 import {CdpSessionProvider} from './CdpSessionProvider.js';
 import {DebuggerContext} from './DebuggerContext.js';
 import {extractUrlLikeFromDevToolsTitle, urlsEqual} from './DevtoolsUtils.js';
-import type {TrafficSummary} from './formatters/websocketFormatter.js';
+import type {TrafficSummary} from './domains/websocket/analyzeTraffic.js';
 import {assertLocalFileWriteAllowed} from './LocalFileAccess.js';
 import {NetworkCollector} from './PageCollector.js';
 import type {RequestInitiator} from './PageCollector.js';

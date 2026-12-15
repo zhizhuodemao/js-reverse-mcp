@@ -6,6 +6,10 @@
 
 import {Buffer} from 'node:buffer';
 
+import type {HTTPRequest} from '../../third_party/index.js';
+import {paginateOrThrow, type PaginationMeta} from '../../utils/pagination.js';
+import type {PaginationOptions} from '../../utils/types.js';
+
 import {
   computeNetworkRequestExportHintsFromSnapshot,
   formatStatusFromObservedState,
@@ -24,11 +28,7 @@ import {
   getShortDescriptionForRequestAsync,
   getStatusFromRequestAsync,
   isRequestPending,
-} from '../../formatters/networkFormatter.js';
-import type {HTTPRequest} from '../../third_party/index.js';
-import {ToolError} from '../../ToolError.js';
-import {paginate} from '../../utils/pagination.js';
-import type {PaginationOptions} from '../../utils/types.js';
+} from './networkCodec.js';
 
 export interface NetworkReadContext {
   getNetworkRequests(): HTTPRequest[];
@@ -37,13 +37,7 @@ export interface NetworkReadContext {
   isDebuggerPaused(): boolean;
 }
 
-export interface NetworkPaginationMeta {
-  pageIdx: number;
-  pageSize: number;
-  totalItems: number;
-  totalPages: number;
-  hasNextPage: boolean;
-  hasPreviousPage: boolean;
+export interface NetworkPaginationMeta extends PaginationMeta {
   startIndex: number;
   endIndex: number;
 }
@@ -137,26 +131,15 @@ function applyNetworkFilters(
   return filtered;
 }
 
-function paginateOrThrow<T>(
+function paginateNetworkItems<T>(
   data: readonly T[],
   pagination?: PaginationOptions,
 ): {items: readonly T[]; meta: NetworkPaginationMeta} {
-  const result = paginate(data, pagination);
-  if (result.invalidPage) {
-    throw new ToolError(
-      'INVALID_ARGUMENT',
-      `pageIdx ${pagination?.pageIdx} is outside the available page range 0-${result.totalPages - 1}.`,
-    );
-  }
+  const result = paginateOrThrow(data, pagination);
   return {
     items: result.items,
     meta: {
-      pageIdx: result.currentPage,
-      pageSize: pagination?.pageSize ?? 20,
-      totalItems: data.length,
-      totalPages: result.totalPages,
-      hasNextPage: result.hasNextPage,
-      hasPreviousPage: result.hasPreviousPage,
+      ...result.meta,
       startIndex: result.startIndex,
       endIndex: result.endIndex,
     },
@@ -299,7 +282,7 @@ export async function listNetworkRequestsView(
   // Newest requests first without mutating collector storage.
   const newestFirst = [...filtered].reverse();
 
-  const {items: pageRequests, meta} = paginateOrThrow(
+  const {items: pageRequests, meta} = paginateNetworkItems(
     newestFirst,
     options.pagination ?? {pageSize: 20, pageIdx: 0},
   );
@@ -352,7 +335,7 @@ export async function traceSetCookieFlow(
     )
   ).filter(({setCookieValues}) => setCookieValues.length > 0);
 
-  const {items: pageEntries, meta} = paginateOrThrow(
+  const {items: pageEntries, meta} = paginateNetworkItems(
     flowEntries,
     options.pagination,
   );

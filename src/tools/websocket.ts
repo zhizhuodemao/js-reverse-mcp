@@ -4,17 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {analyzeWebSocketFramesV2} from '../domains/websocket/analyzeTraffic.js';
 import {
-  analyzeWebSocketFramesV2,
   formatGroupMessages,
   formatRecentMessages,
   formatTrafficSummary,
   formatWebSocketConnectionShort,
   formatWebSocketFrameDetail,
-} from '../formatters/websocketFormatter.js';
+} from '../domains/websocket/renderWebSocket.js';
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
-import {paginate} from '../utils/pagination.js';
+import {
+  paginateOrThrow,
+  renderPaginationInfoLines,
+} from '../utils/pagination.js';
 
 import {ToolCategory} from './categories.js';
 import {
@@ -136,32 +139,19 @@ export const getWebSocketMessages = defineTool({
         );
       }
 
-      const pageSize = request.params.pageSize ?? 10;
-      const paginated = paginate(connections, {
-        pageSize,
-        pageIdx: request.params.pageIdx,
-      });
-      if (paginated.invalidPage) {
-        throw new ToolError(
-          'INVALID_ARGUMENT',
-          `pageIdx ${request.params.pageIdx} is outside the available page range 0-${paginated.totalPages - 1}.`,
-        );
-      }
+      const paginated = paginateOrThrow(
+        connections,
+        {
+          pageSize: request.params.pageSize,
+          pageIdx: request.params.pageIdx,
+        },
+        {defaultPageSize: 10},
+      );
 
       response.appendResponseLine('## WebSocket connections');
       if (connections.length) {
-        response.appendResponseLine(
-          `Showing ${paginated.startIndex + 1}-${paginated.endIndex} of ${connections.length} (Page ${paginated.currentPage + 1} of ${paginated.totalPages}).`,
-        );
-        if (paginated.hasNextPage) {
-          response.appendResponseLine(
-            `Next page: ${paginated.currentPage + 1}`,
-          );
-        }
-        if (paginated.hasPreviousPage) {
-          response.appendResponseLine(
-            `Previous page: ${paginated.currentPage - 1}`,
-          );
+        for (const line of renderPaginationInfoLines(paginated)) {
+          response.appendResponseLine(line);
         }
         for (const ws of paginated.items) {
           response.appendResponseLine(
@@ -187,14 +177,7 @@ export const getWebSocketMessages = defineTool({
           frameCount: ws.frames.length,
           version: ws.version,
         })),
-        pagination: {
-          pageIdx: paginated.currentPage,
-          pageSize,
-          totalItems: connections.length,
-          totalPages: paginated.totalPages,
-          hasNextPage: paginated.hasNextPage,
-          hasPreviousPage: paginated.hasPreviousPage,
-        },
+        pagination: paginated.meta,
       });
       return;
     }
@@ -260,16 +243,14 @@ export const getWebSocketMessages = defineTool({
         context.cacheTrafficSummary(request.params.wsid, ws.version, summary);
       }
 
-      const groupPage = paginate(summary.groups, {
-        pageSize: request.params.pageSize,
-        pageIdx: request.params.pageIdx,
-      });
-      if (groupPage.invalidPage) {
-        throw new ToolError(
-          'INVALID_ARGUMENT',
-          `pageIdx ${request.params.pageIdx} is outside 0-${groupPage.totalPages - 1}.`,
-        );
-      }
+      const groupPage = paginateOrThrow(
+        summary.groups,
+        {
+          pageSize: request.params.pageSize,
+          pageIdx: request.params.pageIdx,
+        },
+        {defaultPageSize: 10},
+      );
       const lines = formatTrafficSummary({
         ...summary,
         groups: [...groupPage.items],
@@ -297,14 +278,7 @@ export const getWebSocketMessages = defineTool({
         sentCount: summary.sentCount,
         receivedCount: summary.receivedCount,
         groups: groupPage.items,
-        pagination: {
-          pageIdx: groupPage.currentPage,
-          pageSize: request.params.pageSize ?? 10,
-          totalItems: summary.groups.length,
-          totalPages: groupPage.totalPages,
-          hasNextPage: groupPage.hasNextPage,
-          hasPreviousPage: groupPage.hasPreviousPage,
-        },
+        pagination: groupPage.meta,
       });
       return;
     }
@@ -358,16 +332,11 @@ export const getWebSocketMessages = defineTool({
         });
       }
 
-      const framePage = paginate(filteredIndices, {
-        pageSize,
-        pageIdx,
-      });
-      if (framePage.invalidPage) {
-        throw new ToolError(
-          'INVALID_ARGUMENT',
-          `pageIdx ${pageIdx} is outside 0-${framePage.totalPages - 1}.`,
-        );
-      }
+      const framePage = paginateOrThrow(
+        filteredIndices,
+        {pageSize, pageIdx},
+        {defaultPageSize: 10},
+      );
       const lines = formatGroupMessages(ws.frames, filteredIndices, groupId, {
         pageSize,
         pageIdx,
@@ -379,10 +348,7 @@ export const getWebSocketMessages = defineTool({
         const framesByIndex = new Map(
           ws.frames.map(frame => [frame.index, frame]),
         );
-        for (const index of filteredIndices.slice(
-          pageIdx * pageSize,
-          (pageIdx + 1) * pageSize,
-        )) {
+        for (const index of framePage.items) {
           const frame = framesByIndex.get(index);
           if (frame) {
             for (const line of formatWebSocketFrameDetail(frame, index)) {
@@ -396,14 +362,7 @@ export const getWebSocketMessages = defineTool({
         version: ws.version,
         groupId,
         frameIndices: framePage.items,
-        pagination: {
-          pageIdx: framePage.currentPage,
-          pageSize,
-          totalItems: filteredIndices.length,
-          totalPages: framePage.totalPages,
-          hasNextPage: framePage.hasNextPage,
-          hasPreviousPage: framePage.hasPreviousPage,
-        },
+        pagination: framePage.meta,
       });
       return;
     }
@@ -413,13 +372,11 @@ export const getWebSocketMessages = defineTool({
       `## Recent Messages (wsid=${request.params.wsid})`,
     );
 
-    const framePage = paginate(frames, {pageSize, pageIdx});
-    if (framePage.invalidPage) {
-      throw new ToolError(
-        'INVALID_ARGUMENT',
-        `pageIdx ${pageIdx} is outside 0-${framePage.totalPages - 1}.`,
-      );
-    }
+    const framePage = paginateOrThrow(
+      frames,
+      {pageSize, pageIdx},
+      {defaultPageSize: 10},
+    );
 
     const lines = formatRecentMessages(frames, {
       pageSize,
@@ -429,18 +386,14 @@ export const getWebSocketMessages = defineTool({
     for (const line of lines) {
       response.appendResponseLine(line);
     }
+    const pageFrames = framePage.items;
     if (request.params.show_content) {
-      const pageFrames = frames.slice(
-        pageIdx * pageSize,
-        (pageIdx + 1) * pageSize,
-      );
       for (const frame of pageFrames) {
         for (const line of formatWebSocketFrameDetail(frame, frame.index)) {
           response.appendResponseLine(line);
         }
       }
     }
-    const pageFrames = framePage.items;
     response.setStructuredContent({
       wsid: request.params.wsid,
       version: ws.version,
@@ -457,14 +410,7 @@ export const getWebSocketMessages = defineTool({
             }
           : {}),
       })),
-      pagination: {
-        pageIdx: framePage.currentPage,
-        pageSize,
-        totalItems: frames.length,
-        totalPages: framePage.totalPages,
-        hasNextPage: framePage.hasNextPage,
-        hasPreviousPage: framePage.hasPreviousPage,
-      },
+      pagination: framePage.meta,
     });
   },
 });

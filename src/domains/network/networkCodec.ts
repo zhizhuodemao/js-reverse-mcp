@@ -9,10 +9,10 @@ import {isUtf8} from 'node:buffer';
 import {
   networkRequestObservedAtSymbol,
   responseBodyCacheSymbol,
-} from '../PageCollector.js';
-import type {CachedResponseBody} from '../PageCollector.js';
-import type {HTTPRequest, HTTPResponse} from '../third_party/index.js';
-import {ToolError} from '../ToolError.js';
+} from '../../PageCollector.js';
+import type {CachedResponseBody} from '../../PageCollector.js';
+import type {HTTPRequest, HTTPResponse} from '../../third_party/index.js';
+import {ToolError} from '../../ToolError.js';
 
 const BODY_CONTEXT_SIZE_LIMIT = 4096;
 const BODY_FETCH_TIMEOUT_MS = 5000;
@@ -133,7 +133,7 @@ function withTimeout<T>(
         // The protocol call is not cancellable. Drain it before returning so a
         // tool timeout cannot release the global mutex while it is still live.
         await settled;
-        throw new Error(message);
+        throw new ToolError('TIMEOUT', message, {retryable: true});
       }
       if (first.status === 'rejected') {
         throw first.reason;
@@ -444,7 +444,10 @@ export async function exportNetworkRequestPart(
     case 'responseHeaders': {
       const httpResponse = await getResponseIfCompleted(httpRequest);
       if (!httpResponse) {
-        throw new Error('No response is available for this request.');
+        throw new ToolError(
+          'PRECONDITION_FAILED',
+          'No response is available for this request.',
+        );
       }
       const responseHeadersArray = await getResponseHeadersArray(httpResponse);
       const setCookieHeaders = getSetCookieHeaders(responseHeadersArray);
@@ -468,11 +471,17 @@ export async function exportNetworkRequestPart(
     case 'responseBody': {
       const httpResponse = await getResponseIfCompleted(httpRequest);
       if (!httpResponse) {
-        throw new Error('No response is available for this request.');
+        throw new ToolError(
+          'PRECONDITION_FAILED',
+          'No response is available for this request.',
+        );
       }
       const body = await readResponseBody(httpResponse);
       if (!body.ok) {
-        throw new Error(`Response body is not available: ${body.error}`);
+        throw new ToolError(
+          'PRECONDITION_FAILED',
+          `Response body is not available: ${body.error}`,
+        );
       }
       return {
         data: body.buffer,
@@ -519,7 +528,8 @@ export async function exportNetworkRequestPart(
     default: {
       // Never return undefined for an unrecognized part — that surfaces as a
       // cryptic "Cannot read properties of undefined (reading 'data')" upstream.
-      throw new Error(
+      throw new ToolError(
+        'INVALID_ARGUMENT',
         `Unknown outputPart "${part as string}". Expected one of: responseHeaders, responseBody, requestBody, queryParams, all.`,
       );
     }

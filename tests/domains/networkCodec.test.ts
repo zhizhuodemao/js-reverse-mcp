@@ -17,7 +17,7 @@ import {
   getShortDescriptionForRequestAsync,
   getStatusFromRequestAsync,
   headersContainSensitiveValues,
-} from '../../src/formatters/networkFormatter.js';
+} from '../../src/domains/network/networkCodec.js';
 import {responseBodyCacheSymbol} from '../../src/PageCollector.js';
 import type {CachedResponseBody} from '../../src/PageCollector.js';
 import type {

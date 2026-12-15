@@ -182,7 +182,7 @@ export const getPausedInfo = defineTool({
       );
     }
 
-    response.appendResponseLine('🔴 Execution Paused\n');
+    response.appendResponseLine('## Execution Paused\n');
 
     if (pausedState.reason) {
       response.appendResponseLine(`Reason: ${pausedState.reason}`);
@@ -194,7 +194,7 @@ export const getPausedInfo = defineTool({
       );
     }
 
-    response.appendResponseLine('\n📍 Call Stack:');
+    response.appendResponseLine('\n### Call Stack');
 
     for (let i = 0; i < pausedState.callFrames.length; i++) {
       const frame = pausedState.callFrames[i];
@@ -218,7 +218,7 @@ export const getPausedInfo = defineTool({
       } else {
         const selectedFrame = pausedState.callFrames[frameIndex];
         response.appendResponseLine(
-          `\n🔍 Scope Variables (frame ${frameIndex}: ${selectedFrame.functionName || '<anonymous>'}):`,
+          `\n### Scope Variables (frame ${frameIndex}: ${selectedFrame.functionName || '<anonymous>'})`,
         );
 
         const maxDepth = request.params.maxScopeDepth;
@@ -286,7 +286,7 @@ export const getPausedInfo = defineTool({
     }
 
     response.appendResponseLine(
-      '\n💡 Use pause_or_resume(action="resume") to resume, or step with direction="over" | "into" | "out" to continue one step.',
+      '\nNext step: use pause_or_resume(action="resume") to resume, or step with direction="over" | "into" | "out" to advance.',
     );
     response.setStructuredContent({
       paused: true,
@@ -337,7 +337,7 @@ export const pauseOrResume = defineTool({
           );
         }
         await debugger_.resume();
-        response.appendResponseLine('▶️ Execution resumed.');
+        response.appendResponseLine('Execution resumed.');
         response.setStructuredContent({action: 'resume', state: 'running'});
       } else {
         if (debugger_.isPaused()) {
@@ -348,7 +348,7 @@ export const pauseOrResume = defineTool({
         }
         await debugger_.pause();
         response.appendResponseLine(
-          '⏸️ Pause requested. Waiting for execution to pause...',
+          'Pause requested. Waiting for execution to pause...',
         );
         response.setStructuredContent({
           action: 'pause',
@@ -395,9 +395,9 @@ export const step = defineTool({
 
     const {direction} = request.params;
     const labels = {
-      over: '⏭️ Stepped over',
-      into: '⬇️ Stepped into',
-      out: '⬆️ Stepped out',
+      over: 'Stepped over',
+      into: 'Stepped into',
+      out: 'Stepped out',
     } as const;
 
     try {

@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {renderPaginationInfoLines} from '../../utils/pagination.js';
+
 import type {
   NetworkPaginationMeta,
   NetworkRequestDetailResult,
@@ -17,18 +19,11 @@ export interface RenderedNetworkOutput {
 }
 
 function renderPaginationLines(meta: NetworkPaginationMeta): string[] {
-  const lines = [
-    meta.totalItems === 0
-      ? `Showing 0 of 0 (Page ${meta.pageIdx + 1} of ${meta.totalPages}).`
-      : `Showing ${meta.startIndex + 1}-${meta.endIndex} of ${meta.totalItems} (Page ${meta.pageIdx + 1} of ${meta.totalPages}).`,
-  ];
-  if (meta.hasNextPage) {
-    lines.push(`Next page: ${meta.pageIdx + 1}`);
-  }
-  if (meta.hasPreviousPage) {
-    lines.push(`Previous page: ${meta.pageIdx - 1}`);
-  }
-  return lines;
+  return renderPaginationInfoLines({
+    startIndex: meta.startIndex,
+    endIndex: meta.endIndex,
+    meta: toStructuredPagination(meta),
+  });
 }
 
 function toStructuredPagination(meta: NetworkPaginationMeta) {

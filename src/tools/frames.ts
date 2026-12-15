@@ -7,7 +7,7 @@
 import type {Frame} from '../third_party/index.js';
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
-import {paginate} from '../utils/pagination.js';
+import {paginateOrThrow} from '../utils/pagination.js';
 
 import {ToolCategory} from './categories.js';
 import {
@@ -93,30 +93,30 @@ export const selectFrame = defineTool({
     if (request.params.frameIdx === undefined) {
       // List mode
       if (frames.length === 0) {
+        const empty = paginateOrThrow(
+          frames,
+          {
+            pageSize: request.params.pageSize,
+            pageIdx: request.params.listPageIdx,
+          },
+          {pageParamName: 'listPageIdx'},
+        );
         response.appendResponseLine('No frames found.');
         response.setStructuredContent({
           frames: [],
-          pagination: {
-            pageIdx: 0,
-            pageSize: request.params.pageSize ?? 20,
-            totalItems: 0,
-            totalPages: 1,
-            hasNextPage: false,
-          },
+          pagination: empty.meta,
         });
         return;
       }
 
-      const paginated = paginate(frames, {
-        pageSize: request.params.pageSize,
-        pageIdx: request.params.listPageIdx,
-      });
-      if (paginated.invalidPage) {
-        throw new ToolError(
-          'INVALID_ARGUMENT',
-          `listPageIdx ${request.params.listPageIdx} is outside 0-${paginated.totalPages - 1}.`,
-        );
-      }
+      const paginated = paginateOrThrow(
+        frames,
+        {
+          pageSize: request.params.pageSize,
+          pageIdx: request.params.listPageIdx,
+        },
+        {pageParamName: 'listPageIdx'},
+      );
       response.appendResponseLine(
         `Frames (${frames.length} total), showing ${paginated.startIndex + 1}-${paginated.endIndex}:\n`,
       );
@@ -133,9 +133,9 @@ export const selectFrame = defineTool({
           `${prefix}${i}: ${frame.url() || '(empty)'}${name}${marker}`,
         );
       }
-      if (paginated.hasNextPage) {
+      if (paginated.meta.hasNextPage) {
         response.appendResponseLine(
-          `Next page: listPageIdx=${paginated.currentPage + 1}`,
+          `Next page: listPageIdx=${paginated.meta.pageIdx + 1}`,
         );
       }
       response.setStructuredContent({
@@ -146,13 +146,7 @@ export const selectFrame = defineTool({
           selected: frame === currentFrame,
           depth: getFrameDepth(frame),
         })),
-        pagination: {
-          pageIdx: paginated.currentPage,
-          pageSize: request.params.pageSize ?? 20,
-          totalItems: frames.length,
-          totalPages: paginated.totalPages,
-          hasNextPage: paginated.hasNextPage,
-        },
+        pagination: paginated.meta,
       });
       return;
     }

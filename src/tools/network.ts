@@ -5,6 +5,10 @@
  */
 
 import {
+  type NetworkExportPart,
+  exportNetworkRequestPart,
+} from '../domains/network/networkCodec.js';
+import {
   listNetworkRequestsView,
   readNetworkRequestDetail,
   traceSetCookieFlow,
@@ -14,10 +18,6 @@ import {
   renderNetworkRequestList,
   renderSetCookieFlow,
 } from '../domains/network/renderNetwork.js';
-import {
-  type NetworkExportPart,
-  exportNetworkRequestPart,
-} from '../formatters/networkFormatter.js';
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
 
