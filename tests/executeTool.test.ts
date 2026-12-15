@@ -1,0 +1,181 @@
+/**
+ * @license
+ * Copyright 2026
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+
+import {executeTool} from '../src/executeTool.js';
+import {Mutex} from '../src/Mutex.js';
+import {ToolError} from '../src/ToolError.js';
+import {ToolCategory} from '../src/tools/categories.js';
+import {ALL_TOOLS, createToolRegistry} from '../src/tools/registry.js';
+import type {Context, ToolDefinition} from '../src/tools/ToolDefinition.js';
+
+function createTool(
+  overrides: Partial<ToolDefinition> & {name: string},
+): ToolDefinition {
+  return {
+    description: 'test tool',
+    annotations: {
+      category: ToolCategory.DEBUGGING,
+      readOnlyHint: true,
+    },
+    schema: {},
+    handler: async (_request, response) => {
+      response.appendResponseLine('done');
+      response.setStructuredContent({okField: true});
+    },
+    ...overrides,
+  };
+}
+
+test('ALL_TOOLS exposes 23 unique sorted tools and rejects duplicate names', () => {
+  assert.equal(ALL_TOOLS.length, 23);
+  const names = ALL_TOOLS.map(tool => tool.name);
+  assert.deepEqual(
+    names,
+    [...names].sort((a, b) => a.localeCompare(b)),
+  );
+  assert.throws(
+    () =>
+      createToolRegistry([
+        createTool({name: 'dup'}),
+        createTool({name: 'dup'}),
+      ]),
+    /Duplicate MCP tool name/,
+  );
+});
+
+test('executeTool enforces URL guard, capabilities, handler, and post-URL guard in order', async () => {
+  const order: string[] = [];
+  const mutex = new Mutex();
+  const tool = createTool({
+    name: 'inspect_sample',
+    capabilities: ['network'],
+    handler: async (_request, response) => {
+      order.push('handler');
+      response.appendResponseLine('sample result');
+      response.setStructuredContent({value: 1});
+    },
+  });
+
+  const result = await executeTool(
+    tool,
+    {},
+    {
+      mutex,
+      getContext: async () =>
+        ({
+          getSelectedPage: () => ({url: () => 'https://example.test/'}),
+          ensureCapabilities: async (caps: readonly string[]) => {
+            order.push(`caps:${caps.join(',')}`);
+          },
+        }) as unknown as Context,
+      assertUrlAllowed: url => {
+        order.push(`url:${url}`);
+      },
+    },
+  );
+
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(order, [
+    'url:https://example.test/',
+    'caps:network',
+    'handler',
+    'url:https://example.test/',
+  ]);
+  assert.deepEqual(result.structuredContent, {
+    ok: true,
+    tool: 'inspect_sample',
+    summary: 'sample result',
+    data: {value: 1},
+  });
+});
+
+test('executeTool skips selected-page URL guard for page recovery tools', async () => {
+  const checkedUrls: string[] = [];
+  const tool = createTool({
+    name: 'select_page',
+    handler: async (_request, response) => {
+      response.appendResponseLine('recovered');
+    },
+  });
+
+  const result = await executeTool(
+    tool,
+    {},
+    {
+      mutex: new Mutex(),
+      getContext: async () =>
+        ({
+          getSelectedPage: () => {
+            throw new Error('should not inspect selected page');
+          },
+          ensureCapabilities: async () => undefined,
+        }) as unknown as Context,
+      assertUrlAllowed: url => {
+        checkedUrls.push(url);
+      },
+    },
+  );
+
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(checkedUrls, []);
+});
+
+test('executeTool normalizes errors into structuredContent and releases the mutex', async () => {
+  const mutex = new Mutex();
+  const failingTool = createTool({
+    name: 'fail_once',
+    handler: async () => {
+      throw new ToolError('PRECONDITION_FAILED', 'Not ready yet', {
+        retryable: true,
+      });
+    },
+  });
+
+  const errResult = await executeTool(
+    failingTool,
+    {},
+    {
+      mutex,
+      getContext: async () =>
+        ({
+          getSelectedPage: () => ({url: () => 'https://example.test/'}),
+          ensureCapabilities: async () => undefined,
+        }) as unknown as Context,
+      assertUrlAllowed: () => undefined,
+    },
+  );
+
+  assert.equal(errResult.isError, true);
+  assert.deepEqual(errResult.structuredContent, {
+    ok: false,
+    tool: 'fail_once',
+    summary: 'Not ready yet',
+    error: {
+      code: 'PRECONDITION_FAILED',
+      message: 'Not ready yet',
+      retryable: true,
+    },
+  });
+
+  // Mutex must be free for the next call.
+  const nextResult = await executeTool(
+    createTool({name: 'succeed_next'}),
+    {},
+    {
+      mutex,
+      getContext: async () =>
+        ({
+          getSelectedPage: () => ({url: () => 'https://example.test/'}),
+          ensureCapabilities: async () => undefined,
+        }) as unknown as Context,
+      assertUrlAllowed: () => undefined,
+    },
+  );
+  assert.equal(nextResult.isError, undefined);
+});

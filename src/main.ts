@@ -16,20 +16,10 @@ import {
 } from './browser.js';
 import type {BrowserResult} from './browser.js';
 import {parseArguments} from './cli.js';
-import {
-  assertBrowserUrlAllowed,
-  configureAllowedRoots,
-  getAllowedRoots,
-} from './LocalFileAccess.js';
-import {
-  formatLogValue,
-  formatToolErrorLog,
-  logger,
-  saveLogsToFile,
-  warnAboutUnsafeDebugLogging,
-} from './logger.js';
+import {executeTool} from './executeTool.js';
+import {configureAllowedRoots, getAllowedRoots} from './LocalFileAccess.js';
+import {logger, saveLogsToFile, warnAboutUnsafeDebugLogging} from './logger.js';
 import {McpContext} from './McpContext.js';
-import {McpResponse} from './McpResponse.js';
 import {Mutex} from './Mutex.js';
 import {
   McpServer,
@@ -37,21 +27,11 @@ import {
   type CallToolResult,
   SetLevelRequestSchema,
 } from './third_party/index.js';
-import {runAbortableOperation} from './ToolCallRunner.js';
-import {normalizeToolError} from './ToolError.js';
-import * as debuggerTools from './tools/debugger.js';
-import * as frameTools from './tools/frames.js';
-import * as interactionTools from './tools/interaction.js';
-import * as networkTools from './tools/network.js';
-import * as pagesTools from './tools/pages.js';
-import * as screenshotTools from './tools/screenshot.js';
-import * as scriptTools from './tools/script.js';
-import * as siteDataTools from './tools/siteData.js';
+import {ALL_TOOLS} from './tools/registry.js';
 import {
   TOOL_OUTPUT_SCHEMA,
   type ToolDefinition,
 } from './tools/ToolDefinition.js';
-import * as websocketTools from './tools/websocket.js';
 
 // Read the version from package.json at runtime so it never drifts from the
 // published package. Releases here are driven by `npm version` + a git tag, not
@@ -139,39 +119,10 @@ Some tools can read from and write to the local filesystem. ${
 };
 
 const toolMutex = new Mutex();
-const DEFAULT_TOOL_TIMEOUT_MS = 35_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
-const PAGE_RECOVERY_TOOLS = new Set([
-  'new_page',
-  'navigate_page',
-  'select_page',
-]);
 
 function getErrorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function errorResult(toolName: string, error: unknown): CallToolResult {
-  const normalized = normalizeToolError(error);
-  return {
-    content: [
-      {
-        type: 'text',
-        text: `[${normalized.code}] ${normalized.message}`,
-      },
-    ],
-    structuredContent: {
-      ok: false,
-      tool: toolName,
-      summary: normalized.message,
-      error: {
-        code: normalized.code,
-        message: normalized.message,
-        retryable: normalized.retryable,
-      },
-    },
-    isError: true,
-  };
 }
 
 function registerTool(tool: ToolDefinition): void {
@@ -185,97 +136,16 @@ function registerTool(tool: ToolDefinition): void {
       annotations,
       _meta: {'io.github.zhizhuodemao/category': category},
     },
-    async (params, extra): Promise<CallToolResult> => {
-      let guard: InstanceType<typeof Mutex.Guard>;
-      try {
-        guard = await toolMutex.acquire({
-          timeoutMs: DEFAULT_TOOL_TIMEOUT_MS,
-          signal: extra.signal,
-        });
-      } catch (error) {
-        return errorResult(tool.name, error);
-      }
-
-      try {
-        logger(`${tool.name} request: ${formatLogValue(params)}`);
-        // Browser startup is shared across callers and can legitimately take
-        // longer than an ordinary tool call (notably the first cloak setup).
-        // Keep the mutex until the shared start settles, then apply the tool's
-        // execution budget to the actual operation.
-        const context = await getContext();
-        logger(`${tool.name} context: resolved`);
-
-        const timeoutMs = tool.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
-        return await runAbortableOperation(
-          async signal => {
-            signal.throwIfAborted();
-
-            if (!PAGE_RECOVERY_TOOLS.has(tool.name)) {
-              assertBrowserUrlAllowed(context.getSelectedPage().url());
-            }
-            await context.ensureCapabilities(tool.capabilities ?? []);
-            const response = new McpResponse();
-            await tool.handler(
-              {
-                params,
-                signal,
-              },
-              response,
-              context,
-            );
-
-            if (!PAGE_RECOVERY_TOOLS.has(tool.name)) {
-              assertBrowserUrlAllowed(context.getSelectedPage().url());
-            }
-
-            const content = response.toContent(tool.name);
-            return {
-              content,
-              structuredContent: response.createStructuredContent(tool.name),
-            };
-          },
-          {
-            timeoutMs,
-            timeoutMessage: `Tool "${tool.name}" timed out after ${timeoutMs}ms`,
-            signal: extra.signal,
-          },
-        );
-      } catch (err) {
-        const normalized = normalizeToolError(err);
-        logger(formatToolErrorLog(tool.name, normalized));
-        return errorResult(tool.name, normalized);
-      } finally {
-        guard.dispose();
-      }
+    (params, extra): Promise<CallToolResult> => {
+      return executeTool(tool, params as Record<string, unknown>, {
+        mutex: toolMutex,
+        getContext,
+        signal: extra.signal,
+        log: message => logger(message),
+      });
     },
   );
 }
-
-const tools = [
-  ...Object.values(debuggerTools),
-  ...Object.values(frameTools),
-  ...Object.values(interactionTools),
-  ...Object.values(networkTools),
-  ...Object.values(pagesTools),
-  ...Object.values(screenshotTools),
-  ...Object.values(scriptTools),
-  ...Object.values(siteDataTools),
-
-  ...Object.values(websocketTools),
-].filter(tool => {
-  return (
-    typeof tool === 'object' &&
-    tool !== null &&
-    'name' in tool &&
-    'handler' in tool &&
-    'schema' in tool &&
-    'annotations' in tool
-  );
-}) as unknown as ToolDefinition[];
-
-tools.sort((a, b) => {
-  return a.name.localeCompare(b.name);
-});
 
 let shuttingDown = false;
 
@@ -366,7 +236,7 @@ process.stdout.on('error', error => {
   );
 });
 
-for (const tool of tools) {
+for (const tool of ALL_TOOLS) {
   registerTool(tool);
 }
 

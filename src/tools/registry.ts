@@ -1,0 +1,83 @@
+/**
+ * @license
+ * Copyright 2026
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  breakOnXhr,
+  listBreakpoints,
+  removeBreakpoint,
+  setBreakpointOnText,
+} from './breakpoints.js';
+import {
+  getPausedInfo,
+  getRequestInitiator,
+  pauseOrResume,
+  step,
+} from './execution.js';
+import {selectFrame} from './frames.js';
+import {clickElement} from './interaction.js';
+import {clearNetworkRequests, listNetworkRequests} from './network.js';
+import {navigatePage, newPage, selectPage} from './pages.js';
+import {screenshot} from './screenshot.js';
+import {evaluateScript} from './script.js';
+import {clearSiteData} from './siteData.js';
+import {
+  getScriptSource,
+  listScripts,
+  saveScriptSource,
+  searchInSources,
+} from './sources.js';
+import type {ToolDefinition} from './ToolDefinition.js';
+import {getWebSocketMessages} from './websocket.js';
+
+export function createToolRegistry(
+  tools: readonly ToolDefinition[],
+): readonly ToolDefinition[] {
+  const seen = new Set<string>();
+  for (const tool of tools) {
+    if (seen.has(tool.name)) {
+      throw new Error(`Duplicate MCP tool name registered: "${tool.name}"`);
+    }
+    seen.add(tool.name);
+  }
+  return [...tools].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Explicit manifest of all 23 MCP tools exposed by js-reverse-mcp.
+ * Kept explicit instead of scanning module exports via Object.values so helper
+ * exports can never be registered accidentally.
+ */
+export const ALL_TOOLS: readonly ToolDefinition[] = createToolRegistry([
+  // Navigation, pages, frames, and interaction
+  selectPage,
+  newPage,
+  navigatePage,
+  selectFrame,
+  clickElement,
+  screenshot,
+  // Browser state
+  clearSiteData,
+  // Network and WebSocket
+  listNetworkRequests,
+  clearNetworkRequests,
+  getWebSocketMessages,
+  // Sources
+  listScripts,
+  getScriptSource,
+  saveScriptSource,
+  searchInSources,
+  // Breakpoints
+  setBreakpointOnText,
+  breakOnXhr,
+  removeBreakpoint,
+  listBreakpoints,
+  // Execution and runtime evaluation
+  getRequestInitiator,
+  getPausedInfo,
+  pauseOrResume,
+  step,
+  evaluateScript,
+] as unknown as ToolDefinition[]);
