@@ -11,6 +11,7 @@ import type {Mutex} from './Mutex.js';
 import type {CallToolResult} from './third_party/index.js';
 import {runAbortableOperation} from './ToolCallRunner.js';
 import {normalizeToolError} from './ToolError.js';
+import type {NormalizeToolErrorOptions} from './ToolError.js';
 import type {Context, ToolDefinition} from './tools/ToolDefinition.js';
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 35_000;
@@ -25,8 +26,9 @@ export const PAGE_RECOVERY_TOOLS = new Set([
 export function createErrorResult(
   toolName: string,
   error: unknown,
+  options?: NormalizeToolErrorOptions,
 ): CallToolResult {
-  const normalized = normalizeToolError(error);
+  const normalized = normalizeToolError(error, options);
   return {
     content: [
       {
@@ -78,7 +80,8 @@ export async function executeTool(
       signal: options.signal,
     });
   } catch (error) {
-    return createErrorResult(tool.name, error);
+    // Failed before the tool handler started — zero side effects occurred.
+    return createErrorResult(tool.name, error, {readOnly: true});
   }
 
   try {
@@ -127,9 +130,12 @@ export async function executeTool(
       },
     );
   } catch (err) {
-    const normalized = normalizeToolError(err);
+    const errorOptions: NormalizeToolErrorOptions = {
+      readOnly: tool.annotations.readOnlyHint,
+    };
+    const normalized = normalizeToolError(err, errorOptions);
     log?.(formatToolErrorLog(tool.name, normalized));
-    return createErrorResult(tool.name, normalized);
+    return createErrorResult(tool.name, normalized, errorOptions);
   } finally {
     guard.dispose();
   }

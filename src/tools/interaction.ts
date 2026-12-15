@@ -33,13 +33,37 @@ interface ElementMetadata {
   ariaLabel: string | null;
 }
 
+function throwIfAbortedBeforeAction(
+  signal: AbortSignal | undefined,
+  actionLabel: string,
+): void {
+  if (!signal?.aborted) {
+    return;
+  }
+  const reason = signal.reason;
+  const message =
+    reason instanceof Error
+      ? reason.message
+      : reason === undefined
+        ? 'Operation was cancelled'
+        : String(reason);
+  const code = /timed?\s*out|timeout/i.test(message) ? 'TIMEOUT' : 'CANCELLED';
+  throw new ToolError(
+    code,
+    `${message} (aborted before dispatching ${actionLabel}; no action was performed).`,
+    {cause: reason, retryable: true},
+  );
+}
+
 async function withVerifiedVisibleElement(
   frame: Frame,
   selector: string,
   explicitIndex: number | undefined,
   actionLabel: string,
+  signal: AbortSignal | undefined,
   act: (element: ElementHandle<Node>) => Promise<void>,
 ): Promise<{index: number; matchedCount: number; metadata: ElementMetadata}> {
+  throwIfAbortedBeforeAction(signal, actionLabel);
   const matches = frame.locator(`css=${selector}`);
   // Resolve one snapshot of handles. Counting and then acting through a
   // Locator would resolve the selector twice and could silently choose a
@@ -47,8 +71,10 @@ async function withVerifiedVisibleElement(
   const elements = await matches.elementHandles();
   const count = elements.length;
   const index = explicitIndex ?? 0;
+  let dispatched = false;
 
   try {
+    throwIfAbortedBeforeAction(signal, actionLabel);
     if (count === 0) {
       throw new ToolError(
         'NOT_FOUND',
@@ -75,6 +101,7 @@ async function withVerifiedVisibleElement(
         `Matched element at index ${index} is not visible.`,
       );
     }
+    throwIfAbortedBeforeAction(signal, actionLabel);
 
     const metadata = await element.evaluate(node => {
       const domElement = node as Element;
@@ -87,6 +114,11 @@ async function withVerifiedVisibleElement(
       };
     });
 
+    // Final cancellation gate immediately before dispatching the irreversible
+    // side effect: never click/fill/press after timeout or cancellation.
+    throwIfAbortedBeforeAction(signal, actionLabel);
+    dispatched = true;
+
     // Keep the exact verified node pinned; an ElementHandle fails if the node
     // detaches instead of silently resolving a replacement element.
     await act(element);
@@ -98,10 +130,15 @@ async function withVerifiedVisibleElement(
     if (error instanceof Error && /timed?\s*out|timeout/i.test(error.message)) {
       throw error;
     }
+    if (signal?.aborted) {
+      throw error;
+    }
     throw new ToolError(
       'CONFLICT',
-      `The verified element changed, detached, or could not complete the ${actionLabel}.`,
-      {cause: error, retryable: true},
+      dispatched
+        ? `The verified element changed, detached, or could not complete the ${actionLabel}. Side effects may have already occurred; inspect current state before retrying.`
+        : `The verified element changed or detached before dispatching the ${actionLabel}.`,
+      {cause: error, retryable: !dispatched},
     );
   } finally {
     await Promise.allSettled(elements.map(element => element.dispose()));
@@ -160,6 +197,7 @@ export const clickElement = defineTool({
       request.params.selector,
       request.params.index,
       'click',
+      request.signal,
       async element => {
         await element.click({
           button: request.params.button,
@@ -254,6 +292,7 @@ export const fillElement = defineTool({
       selector,
       explicitIndex,
       'fill',
+      request.signal,
       async element => {
         if (!(await element.isEditable())) {
           throw new ToolError(
@@ -261,10 +300,12 @@ export const fillElement = defineTool({
             `Matched element at index ${explicitIndex ?? 0} is not editable.`,
           );
         }
+        throwIfAbortedBeforeAction(request.signal, 'fill');
         if (clear) {
           await element.fill(value, {timeout});
         } else {
           await element.focus();
+          throwIfAbortedBeforeAction(request.signal, 'fill');
           await element.type(value, {timeout});
         }
       },
@@ -346,6 +387,7 @@ export const pressKey = defineTool({
         selector,
         explicitIndex,
         'key press',
+        request.signal,
         async element => {
           await element.press(key, {timeout});
         },
@@ -364,6 +406,7 @@ export const pressKey = defineTool({
       return;
     }
 
+    throwIfAbortedBeforeAction(request.signal, 'key press');
     const page = context.getSelectedPage();
     await page.keyboard.press(key);
     response.appendResponseLine(`Pressed "${key}" on the active element.`);

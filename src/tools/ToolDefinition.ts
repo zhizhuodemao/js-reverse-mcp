@@ -8,7 +8,7 @@ import type {DebuggerContext} from '../DebuggerContext.js';
 import type {TrafficSummary} from '../domains/websocket/analyzeTraffic.js';
 import type {RequestInitiator} from '../PageCollector.js';
 import {zod} from '../third_party/index.js';
-import type {Dialog, Frame, HTTPRequest, Page} from '../third_party/index.js';
+import type {Frame, HTTPRequest, Page} from '../third_party/index.js';
 import {TOOL_ERROR_CODES} from '../ToolError.js';
 import type {WebSocketData} from '../WebSocketCollector.js';
 
@@ -146,8 +146,6 @@ export interface Response {
 export type Context = Readonly<{
   createPagesSnapshot(): Promise<Page[]>;
   getSelectedPage(): Page;
-  getDialog(): Dialog | undefined;
-  clearDialog(): void;
   getPages(): Page[];
   getPageByIdx(idx: number): Page;
   isPageSelected(page: Page): boolean;

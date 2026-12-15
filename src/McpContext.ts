@@ -61,7 +61,6 @@ export class McpContext implements Context {
   #networkCollector: NetworkCollector;
   #webSocketCollector: WebSocketCollector;
 
-  #dialog?: Dialog;
   #debuggerContext: DebuggerContext = new DebuggerContext();
   #targetState: TargetState;
 
@@ -475,14 +474,6 @@ export class McpContext implements Context {
     return this.#networkCollector.getById(this.getSelectedPage(), reqid);
   }
 
-  getDialog(): Dialog | undefined {
-    return this.#dialog;
-  }
-
-  clearDialog(): void {
-    this.#dialog = undefined;
-  }
-
   getSelectedPage(): Page {
     return this.#targetState.getSelectedPage();
   }
@@ -492,7 +483,12 @@ export class McpContext implements Context {
   }
 
   #dialogHandler = (dialog: Dialog): void => {
-    this.#dialog = dialog;
+    this.logger(
+      `Auto-dismissing browser dialog (${dialog.type()}): ${dialog.message()}`,
+    );
+    void dialog.dismiss().catch(() => {
+      // Dialog may already have been closed by navigation or page teardown.
+    });
   };
 
   isPageSelected(page: Page): boolean {

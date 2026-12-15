@@ -1146,5 +1146,21 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       breakpointId: domBpId,
     });
     assert.equal(domRemoved.isError, false);
+
+    // 6. Browser dialogs (alert/confirm) must auto-dismiss without deadlocking
+    // subsequent MCP tool calls.
+    const alertEval = await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { alert("blocking-alert"); const ok = confirm("blocking-confirm"); return {resumed: true, ok}; }',
+    });
+    assert.equal(alertEval.isError, false);
+    assert.deepEqual(alertEval.structured?.data?.value, {
+      resumed: true,
+      ok: false,
+    });
+
+    const pagesAfterAlert = await callTool('list_pages', {});
+    assert.equal(pagesAfterAlert.isError, false);
   });
 });

@@ -349,6 +349,7 @@ export const navigatePage = defineTool({
       }
     })();
 
+    request.signal?.throwIfAborted();
     let navigationCompleted = false;
     const result = await waitForNavigationOrPause(
       navSpec.execute(),

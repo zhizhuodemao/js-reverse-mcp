@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {ToolError} from './ToolError.js';
+
 interface RunAbortableOperationOptions {
   timeoutMs: number;
   timeoutMessage: string;
@@ -80,8 +82,14 @@ export async function runAbortableOperation<T>(
     if (first === 'aborted' || controller.signal.aborted) {
       // Drain the operation before returning so the caller can safely release
       // its mutex. Cancellable operations should react to the linked signal.
-      if (first === 'aborted') {
-        await settled;
+      const finalResult = first === 'aborted' ? await settled : first;
+      if (
+        finalResult.status === 'rejected' &&
+        finalResult.reason instanceof ToolError &&
+        (finalResult.reason.code === 'TIMEOUT' ||
+          finalResult.reason.code === 'CANCELLED')
+      ) {
+        throw finalResult.reason;
       }
       throw abortError(controller.signal);
     }

@@ -7,9 +7,16 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
+import {executeTool} from '../../src/executeTool.js';
+import {Mutex} from '../../src/Mutex.js';
 import {zod} from '../../src/third_party/index.js';
 import {ToolError} from '../../src/ToolError.js';
-import {fillElement, pressKey} from '../../src/tools/interaction.js';
+import {
+  clickElement,
+  fillElement,
+  pressKey,
+} from '../../src/tools/interaction.js';
+import type {ToolDefinition} from '../../src/tools/ToolDefinition.js';
 
 const noopRes = {
   appendResponseLine: () => undefined,
@@ -100,4 +107,109 @@ test('press_key rejects index without selector and dispatches page keyboard when
   );
   assert.deepEqual(pressed, ['Escape']);
   assert.deepEqual(structured, {action: 'press_key', key: 'Escape'});
+});
+
+test('click_element does not dispatch click when timeout fires during lookup', async () => {
+  let clicks = 0;
+  let disposed = 0;
+  const ctx = {
+    getSelectedPage: () => ({url: () => 'https://example.test/'}),
+    ensureCapabilities: async () => undefined,
+    getSelectedFrame: () => ({
+      locator: () => ({
+        elementHandles: async () => {
+          await new Promise(resolve => setTimeout(resolve, 80));
+          return [
+            {
+              isVisible: async () => true,
+              evaluate: async () => ({
+                tagName: 'button',
+                id: 'submit',
+                role: null,
+                text: 'Submit',
+                ariaLabel: null,
+              }),
+              click: async () => {
+                clicks++;
+              },
+              dispose: async () => {
+                disposed++;
+              },
+            },
+          ];
+        },
+      }),
+    }),
+  } as never;
+
+  const result = await executeTool(
+    clickElement as unknown as ToolDefinition,
+    {selector: '#submit', button: 'left'},
+    {
+      mutex: new Mutex(),
+      getContext: async () => ctx,
+      defaultTimeoutMs: 20,
+    },
+  );
+
+  assert.equal(clicks, 0, 'click must never execute after timeout');
+  assert.equal(disposed, 1, 'element handle must still be disposed');
+  assert.equal(result.isError, true);
+  const error = (
+    result.structuredContent as {
+      error: {code: string; message: string; retryable: boolean};
+    }
+  ).error;
+  assert.equal(error.code, 'TIMEOUT');
+  assert.match(error.message, /no action was performed/i);
+});
+
+test('click_element marks timeout after click dispatch as non-retryable with unknown side-effect warning', async () => {
+  let clicks = 0;
+  const ctx = {
+    getSelectedPage: () => ({url: () => 'https://example.test/'}),
+    ensureCapabilities: async () => undefined,
+    getSelectedFrame: () => ({
+      locator: () => ({
+        elementHandles: async () => [
+          {
+            isVisible: async () => true,
+            evaluate: async () => ({
+              tagName: 'button',
+              id: 'submit',
+              role: null,
+              text: 'Submit',
+              ariaLabel: null,
+            }),
+            click: async () => {
+              clicks++;
+              await new Promise(resolve => setTimeout(resolve, 80));
+            },
+            dispose: async () => undefined,
+          },
+        ],
+      }),
+    }),
+  } as never;
+
+  const result = await executeTool(
+    clickElement as unknown as ToolDefinition,
+    {selector: '#submit', button: 'left'},
+    {
+      mutex: new Mutex(),
+      getContext: async () => ctx,
+      defaultTimeoutMs: 20,
+    },
+  );
+
+  assert.equal(clicks, 1);
+  assert.equal(result.isError, true);
+  const error = (
+    result.structuredContent as {
+      error: {code: string; message: string; retryable: boolean};
+    }
+  ).error;
+  assert.equal(error.code, 'TIMEOUT');
+  assert.equal(error.retryable, false);
+  assert.match(error.message, /Side effects may have already occurred/i);
 });
