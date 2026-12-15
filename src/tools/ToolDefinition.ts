@@ -154,6 +154,7 @@ export type Context = Readonly<{
   newPage(): Promise<Page>;
   closePage(pageIdx: number): Promise<void>;
   selectPage(page: Page): Promise<void>;
+  prepareForNavigation(): Promise<void>;
   stopPageLoading(page: Page): Promise<void>;
   terminateExecution(): Promise<void>;
   addInitScript(source: string, name?: string): Promise<InitScriptEntry>;

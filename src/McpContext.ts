@@ -16,6 +16,7 @@ import type {TrafficSummary} from './domains/websocket/analyzeTraffic.js';
 import {assertLocalFileWriteAllowed} from './LocalFileAccess.js';
 import {NetworkCollector} from './PageCollector.js';
 import type {RequestInitiator} from './PageCollector.js';
+import {TargetState} from './TargetState.js';
 import type {
   BrowserContext,
   Debugger,
@@ -25,7 +26,6 @@ import type {
   Page,
 } from './third_party/index.js';
 import {ToolError} from './ToolError.js';
-import {CLOSE_PAGE_ERROR} from './tools/ToolDefinition.js';
 import type {
   Context,
   DeviceEmulationOptions,
@@ -38,8 +38,6 @@ import {WaitForHelper} from './WaitForHelper.js';
 import type {WebSocketData} from './WebSocketCollector.js';
 import {WebSocketCollector} from './WebSocketCollector.js';
 
-const DEFAULT_TIMEOUT = 5_000;
-const NAVIGATION_TIMEOUT = 10_000;
 const MAX_TRAFFIC_SUMMARY_CACHE_ENTRIES = 100;
 
 function getExtensionFromMimeType(mimeType: string) {
@@ -59,16 +57,13 @@ export class McpContext implements Context {
   sessionProvider: CdpSessionProvider;
   logger: Debugger;
 
-  // The most recent page state.
-  #pages: Page[] = [];
   #pageToDevToolsPage = new Map<Page, Page>();
-  #selectedPage?: Page;
   #networkCollector: NetworkCollector;
   #webSocketCollector: WebSocketCollector;
 
   #dialog?: Dialog;
   #debuggerContext: DebuggerContext = new DebuggerContext();
-  #selectedFrame?: Frame;
+  #targetState: TargetState;
 
   #trafficSummaryCache = new WeakMap<
     Page,
@@ -82,6 +77,15 @@ export class McpContext implements Context {
     this.browserContext = browserContext;
     this.sessionProvider = new CdpSessionProvider(browserContext);
     this.logger = logger;
+
+    this.#targetState = new TargetState({
+      browserContext: this.browserContext,
+      sessionProvider: this.sessionProvider,
+      debuggerContext: this.#debuggerContext,
+      logger: this.logger,
+      onPageBound: page => page.on('dialog', this.#dialogHandler),
+      onPageUnbound: page => page.off('dialog', this.#dialogHandler),
+    });
 
     this.#networkCollector = new NetworkCollector(
       this.browserContext,
@@ -133,13 +137,20 @@ export class McpContext implements Context {
 
   async #ensureCapability(capability: ToolCapability): Promise<void> {
     if (this.#initializedCapabilities.has(capability)) {
-      // A popup can be created by the page between tool calls. Collector init
-      // is idempotent and drains any per-page setup already started by the
-      // browser-context event, so "capability ready" also covers current pages.
+      // A popup can be created by the page between tool calls, or frame
+      // selection / detachment may have shifted the active debugger target.
+      // Keep collectors and debugger attachment synchronized with TargetState.
       if (capability === 'network') {
         await this.#networkCollector.initCdp();
       } else if (capability === 'websocket') {
         await this.#webSocketCollector.init();
+      } else if (capability === 'debugger') {
+        try {
+          await this.#targetState.ensureDebuggerAttached();
+        } catch (error) {
+          this.#initializedCapabilities.delete('debugger');
+          throw error;
+        }
       }
       return;
     }
@@ -159,7 +170,7 @@ export class McpContext implements Context {
           await this.#webSocketCollector.init();
           break;
         case 'debugger':
-          await this.#initDebugger();
+          await this.#targetState.ensureDebuggerAttached();
           break;
         case 'devtools-ui':
           await this.detectOpenDevToolsWindows();
@@ -175,42 +186,8 @@ export class McpContext implements Context {
     }
   }
 
-  async #initDebugger(frame?: Frame): Promise<void> {
-    const page = this.getSelectedPage();
-    if (!page) {
-      return;
-    }
-    const savedBreakpoints = this.#debuggerContext.getBreakpoints();
-    try {
-      let client;
-      if (frame && frame !== page.mainFrame()) {
-        try {
-          client = await this.sessionProvider.getSession(frame);
-        } catch (frameError) {
-          if (frame.isDetached()) {
-            throw frameError;
-          }
-          // Same-origin iframes share the page's renderer process and CDP
-          // session; only OOPIFs have an independent CDP target.
-          client = await this.sessionProvider.getSession(page);
-        }
-      } else {
-        client = await this.sessionProvider.getSession(page);
-      }
-      await this.#debuggerContext.enable(client);
-      if (savedBreakpoints.length > 0) {
-        await this.#debuggerContext.restoreBreakpoints(savedBreakpoints);
-      }
-      await this.#debuggerContext.restoreXHRBreakpoints();
-      await this.#debuggerContext.restoreEventListenerBreakpoints();
-      await this.#debuggerContext.restorePauseOnExceptions();
-    } catch (error) {
-      this.logger('Failed to initialize debugger context', error);
-      throw error;
-    }
-  }
-
   dispose() {
+    this.#targetState.dispose();
     this.#networkCollector.dispose();
     this.#webSocketCollector.dispose();
     void this.#debuggerContext.disable();
@@ -224,17 +201,14 @@ export class McpContext implements Context {
   }
 
   /**
-   * Reinitialize the debugger for the current page.
+   * Reinitialize the debugger for the current target.
    * Clears stale script IDs, re-enables the debugger to receive fresh
    * scriptParsed events, and restores any previously set breakpoints.
-   * Called after selecting a new page or after in-page navigation
-   * (goto/reload/back/forward).
    */
   async reinitDebugger(): Promise<void> {
     if (!this.#initializedCapabilities.has('debugger')) return;
-    await this.#debuggerContext.disable({preserveBreakpoints: true});
     try {
-      await this.#initDebugger();
+      await this.#targetState.reinitDebugger(true);
     } catch (error) {
       // The capability is no longer ready. A later debugger tool call will
       // retry initialization through the normal single-flight path.
@@ -243,17 +217,13 @@ export class McpContext implements Context {
     }
   }
 
-  /**
-   * Reinitialize the debugger for a specific frame's CDP session.
-   * This enables script collection from cross-origin iframes (OOPIFs).
-   */
-  async reinitDebuggerForFrame(frame: Frame): Promise<void> {
-    if (!this.#initializedCapabilities.has('debugger')) return;
-    await this.#debuggerContext.disable({preserveBreakpoints: true});
+  async prepareForNavigation(): Promise<void> {
     try {
-      await this.#initDebugger(frame);
+      await this.#targetState.prepareForNavigation();
     } catch (error) {
-      this.#initializedCapabilities.delete('debugger');
+      if (!this.#debuggerContext.isEnabled()) {
+        this.#initializedCapabilities.delete('debugger');
+      }
       throw error;
     }
   }
@@ -305,11 +275,7 @@ export class McpContext implements Context {
     return page;
   }
   async closePage(pageIdx: number): Promise<void> {
-    if (this.#pages.length === 1) {
-      throw new Error(CLOSE_PAGE_ERROR);
-    }
-    const page = this.getPageByIdx(pageIdx);
-    await page.close({runBeforeUnload: false});
+    await this.#targetState.closePage(pageIdx);
   }
 
   async stopPageLoading(page: Page): Promise<void> {
@@ -326,8 +292,7 @@ export class McpContext implements Context {
       await this.#debuggerContext.terminateExecution();
       return;
     }
-    const page = this.getSelectedPage();
-    const session = await this.sessionProvider.getSession(page);
+    const session = await this.#targetState.getCurrentTargetSession();
     await session.send('Runtime.terminateExecution');
   }
 
@@ -519,26 +484,11 @@ export class McpContext implements Context {
   }
 
   getSelectedPage(): Page {
-    const page = this.#selectedPage;
-    if (!page) {
-      throw new Error('No page selected');
-    }
-    if (page.isClosed()) {
-      throw new ToolError(
-        'PRECONDITION_FAILED',
-        'The selected page has been closed. Call select_page to see open pages.',
-      );
-    }
-    return page;
+    return this.#targetState.getSelectedPage();
   }
 
   getPageByIdx(idx: number): Page {
-    const pages = this.#pages;
-    const page = pages[idx];
-    if (!page) {
-      throw new Error('No page found');
-    }
-    return page;
+    return this.#targetState.getPageByIdx(idx);
   }
 
   #dialogHandler = (dialog: Dialog): void => {
@@ -546,86 +496,53 @@ export class McpContext implements Context {
   };
 
   isPageSelected(page: Page): boolean {
-    return this.#selectedPage === page;
+    return this.#targetState.isPageSelected(page);
   }
 
   async selectPage(newPage: Page): Promise<void> {
-    const oldPage = this.#selectedPage;
-    const oldFrame = this.#selectedFrame;
-    if (oldPage) {
-      oldPage.off('dialog', this.#dialogHandler);
-    }
-    this.#selectedPage = newPage;
-    this.#selectedFrame = undefined;
-    newPage.on('dialog', this.#dialogHandler);
     try {
-      this.#setSelectedPageTimeouts();
-      // Reinitialize debugger for the new page before exposing the selection
-      // to the next tool call.
-      await this.reinitDebugger();
+      await this.#targetState.selectPage(newPage, {
+        isDebuggerInitialized: this.#initializedCapabilities.has('debugger'),
+      });
     } catch (error) {
-      newPage.off('dialog', this.#dialogHandler);
-      if (oldPage && !oldPage.isClosed()) {
-        this.#selectedPage = oldPage;
-        this.#selectedFrame = oldFrame?.isDetached() ? undefined : oldFrame;
-        oldPage.on('dialog', this.#dialogHandler);
-        this.#setSelectedPageTimeouts();
+      if (!this.#debuggerContext.isEnabled()) {
+        this.#initializedCapabilities.delete('debugger');
       }
       throw error;
     }
   }
 
   getSelectedFrame(): Frame {
-    return this.#selectedFrame ?? this.getSelectedPage().mainFrame();
+    return this.#targetState.getSelectedFrame();
   }
 
   async selectFrame(frame: Frame): Promise<void> {
-    // Reinitialize debugger for the frame's CDP session
-    // so that scripts from cross-origin iframes (OOPIFs) are visible
-    await this.reinitDebuggerForFrame(frame);
-    if (frame.isDetached()) {
-      throw new ToolError(
-        'CONFLICT',
-        'The selected frame was detached while its debugger session was being initialized. List frames and retry with the new frame index.',
-        {retryable: true},
-      );
+    try {
+      await this.#targetState.selectFrame(frame);
+    } catch (error) {
+      if (!this.#debuggerContext.isEnabled()) {
+        this.#initializedCapabilities.delete('debugger');
+      }
+      throw error;
     }
-    this.#selectedFrame = frame;
   }
 
   async resetSelectedFrame(): Promise<void> {
-    // Reinitialize debugger for the main page's CDP session
-    await this.reinitDebugger();
-    this.#selectedFrame = undefined;
-  }
-
-  #setSelectedPageTimeouts() {
-    const page = this.getSelectedPage();
-    page.setDefaultTimeout(DEFAULT_TIMEOUT);
-    page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT);
+    try {
+      await this.#targetState.resetSelectedFrame();
+    } catch (error) {
+      if (!this.#debuggerContext.isEnabled()) {
+        this.#initializedCapabilities.delete('debugger');
+      }
+      throw error;
+    }
   }
 
   /**
    * Creates a snapshot of the pages.
    */
   async createPagesSnapshot(): Promise<Page[]> {
-    const allPages = this.browserContext.pages();
-
-    this.#pages = allPages.filter(
-      page => !page.url().startsWith('devtools://'),
-    );
-
-    if (!this.#selectedPage || this.#pages.indexOf(this.#selectedPage) === -1) {
-      if (this.#pages.length > 0) {
-        await this.selectPage(this.#pages[0]);
-      } else {
-        if (this.#selectedPage) {
-          this.#selectedPage.off('dialog', this.#dialogHandler);
-        }
-        this.#selectedPage = undefined;
-        this.#selectedFrame = undefined;
-      }
-    }
+    const pages = await this.#targetState.createPagesSnapshot();
 
     // Skip DevTools window detection when collectors aren't initialized.
     // detectOpenDevToolsWindows() creates CDP sessions which leak automation
@@ -634,7 +551,7 @@ export class McpContext implements Context {
       await this.detectOpenDevToolsWindows();
     }
 
-    return this.#pages;
+    return pages;
   }
 
   async detectOpenDevToolsWindows() {
@@ -653,7 +570,7 @@ export class McpContext implements Context {
             continue;
           }
           // TODO: lookup without a loop.
-          for (const page of this.#pages) {
+          for (const page of this.#targetState.getPages()) {
             if (urlsEqual(page.url(), urlLike)) {
               this.#pageToDevToolsPage.set(page, devToolsPage);
             }
@@ -666,7 +583,7 @@ export class McpContext implements Context {
   }
 
   getPages(): Page[] {
-    return this.#pages;
+    return this.#targetState.getPages();
   }
 
   getDevToolsPage(page: Page): Page | undefined {

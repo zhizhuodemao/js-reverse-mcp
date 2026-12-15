@@ -187,6 +187,32 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
             `<!doctype html><html><body><span id="in-frame">hello-iframe</span></body></html>`,
           );
           return;
+        case '/oopif-host': {
+          const port = (server.address() as {port: number}).port;
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+          res.end(
+            `<!doctype html><html><body><script src="/host-only.js"></script><iframe name="xsite" src="http://localhost:${port}/oopif"></iframe></body></html>`,
+          );
+          return;
+        }
+        case '/host-only.js':
+          res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+          });
+          res.end('window.__hostOnlyScript = 1;');
+          return;
+        case '/oopif':
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+          res.end(
+            `<!doctype html><html><body><div id="oopif-tag">cross-site-frame</div><script src="/oopif.js"></script></body></html>`,
+          );
+          return;
+        case '/oopif.js':
+          res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+          });
+          res.end('window.__oopifScript = 42;');
+          return;
         case '/b':
           res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
           res.end(
@@ -279,9 +305,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       netSocket.on('close', () => fixtureState.wsSockets.delete(netSocket));
     });
 
-    await new Promise<void>(resolve =>
-      server.listen(0, '127.0.0.1', () => resolve()),
-    );
+    await new Promise<void>(resolve => server.listen(0, () => resolve()));
     const addr = server.address();
     assert.ok(addr && typeof addr === 'object');
     baseUrl = `http://127.0.0.1:${addr.port}`;
@@ -472,6 +496,75 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     const initiator = await callTool('get_request_initiator', {reqid: ranId});
     assert.equal(initiator.isError, false);
     assert.equal(initiator.structured?.data?.reqid, ranId);
+  });
+
+  await test('target state: cross-origin OOPIF lazy debugger attachment and post-navigation frame reset', async () => {
+    // Runs BEFORE any debugger tool so Debugger is still lazily uninitialized.
+    await callTool('navigate_page', {url: `${baseUrl}/oopif-host`});
+
+    let xsiteIdx: number | undefined;
+    for (let i = 0; i < 40; i++) {
+      const listed = await callTool('list_frames', {});
+      const frames = listed.structured?.data?.frames as Array<{
+        frameIdx: number;
+        url: string;
+        name: string;
+      }>;
+      const match = frames.find(
+        f => f.name === 'xsite' && f.url.includes('/oopif'),
+      );
+      if (match) {
+        xsiteIdx = match.frameIdx;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.notEqual(xsiteIdx, undefined);
+
+    const selected = await callTool('select_frame', {frameIdx: xsiteIdx});
+    assert.equal(selected.isError, false);
+
+    // First list_scripts call after lazy select_frame must inspect the OOPIF,
+    // NOT the main page.
+    const scripts = await callTool('list_scripts', {});
+    assert.equal(scripts.isError, false);
+    const scriptUrls = (
+      scripts.structured?.data?.scripts as Array<{url: string | null}>
+    )
+      .map(s => s.url)
+      .filter((u): u is string => typeof u === 'string');
+    assert.ok(
+      scriptUrls.some(u => u.endsWith('/oopif.js')),
+      `Expected /oopif.js on first list_scripts, got: ${JSON.stringify(scriptUrls)}`,
+    );
+    assert.equal(
+      scriptUrls.some(u => u.endsWith('/host-only.js')),
+      false,
+    );
+
+    // Navigating the page while a child frame is selected must reset frame
+    // selection cleanly (no "Frame was detached") and re-attach debugger to
+    // the main page.
+    const navToA = await callTool('navigate_page', {url: `${baseUrl}/a`});
+    assert.equal(navToA.isError, false);
+
+    const evalAfterNav = await callTool('evaluate_script', {
+      function: '() => document.getElementById("out")?.textContent',
+    });
+    assert.equal(evalAfterNav.isError, false);
+    assert.match(evalAfterNav.text, /idle/);
+
+    const mainScripts = await callTool('list_scripts', {});
+    assert.equal(mainScripts.isError, false);
+    const mainUrls = (
+      mainScripts.structured?.data?.scripts as Array<{url: string | null}>
+    )
+      .map(s => s.url)
+      .filter((u): u is string => typeof u === 'string');
+    assert.ok(
+      mainUrls.some(u => u.endsWith('/bundle.js')),
+      `Expected /bundle.js after navigating off OOPIF, got: ${JSON.stringify(mainUrls)}`,
+    );
   });
 
   await test('sources: search_in_sources, get_script_source 4000/4001 boundary, offset read, and save_script_source', async () => {

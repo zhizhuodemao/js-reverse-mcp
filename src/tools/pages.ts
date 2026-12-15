@@ -278,17 +278,16 @@ export const navigatePage = defineTool({
     const debugger_ = context.debuggerContext;
     const urlBeforeNavigation = page.url();
 
-    // Clear stale script IDs BEFORE navigation. The scriptParsed listener
-    // remains active and will capture new scripts as the page loads.
-    // We intentionally do NOT call reinitDebugger() here — that would send
-    // Debugger.disable which wipes ALL breakpoints (URL, XHR, DOM) and
-    // implicitly resumes paused state. clearScripts() only clears cached
-    // script IDs without touching the debugger or breakpoints.
+    // Reset any selected child frame back to the main frame, re-attach the
+    // debugger from any OOPIF back to the main page, and clear stale script IDs
+    // BEFORE navigation without sending Debugger.disable on the main page.
     //
     // Note: Debugger.setBreakpointByUrl breakpoints survive navigation, but
-    // DOMDebugger XHR breakpoints are reset by Chrome on navigation — we
-    // restore them after navigation completes.
-    if (debugger_.isEnabled()) {
+    // DOMDebugger XHR/event breakpoints and exception pause state are reset by
+    // Chrome on navigation — we restore them after navigation completes.
+    if (typeof context.prepareForNavigation === 'function') {
+      await context.prepareForNavigation();
+    } else if (debugger_.isEnabled()) {
       debugger_.clearScripts();
     }
 
