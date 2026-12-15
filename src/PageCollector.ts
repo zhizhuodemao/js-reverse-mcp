@@ -11,7 +11,6 @@ import type {CdpSessionProvider} from './CdpSessionProvider.js';
 import {logger} from './logger.js';
 import type {
   BrowserContext,
-  ConsoleMessage,
   Frame,
   HTTPRequest,
   Page,
@@ -55,8 +54,6 @@ export interface RequestInitiator {
 
 // Playwright page events relevant for collection
 interface PageEvents {
-  console: ConsoleMessage;
-  pageerror: Error;
   request: HTTPRequest;
   requestfailed: HTTPRequest;
   requestfinished: HTTPRequest;
@@ -105,7 +102,7 @@ function createIdGenerator() {
   let i = 1;
   return () => {
     if (i === Number.MAX_SAFE_INTEGER) {
-      i = 0;
+      i = 1;
     }
     return i++;
   };
@@ -372,8 +369,6 @@ export class PageCollector<T> {
     return;
   }
 }
-
-export class ConsoleCollector extends PageCollector<ConsoleMessage | Error> {}
 
 const cdpRequestIdSymbol = Symbol('cdpRequestId');
 const responseBodyPageSymbol = Symbol('responseBodyPage');

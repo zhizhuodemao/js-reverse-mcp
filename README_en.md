@@ -133,12 +133,16 @@ Then use local path in your MCP configuration:
 
 ## AI-First Design
 
+> **Highest Design Principle (AI-Native)**: Every tool, every parameter, and every returned field should be able to explain **what judgment it helps the AI make**, **what mistake it prevents**, or **which unnecessary tool call it eliminates**. At the same time, tools must report observation scope, truncation boundaries, and side-effect states honestly—never disguising uncollected data as a clean empty result or inferring an unverified state from a single symptom.
+
+This principle serves as the shared bar for every bug fix, architectural refactor, and new capability in this project.
+
 The core goal of this project is not "operate a browser". It is to let an AI Agent complete a real JavaScript reverse-engineering loop: open a page, pass risk checks, locate scripts, save source, set breakpoints, trigger behavior, inspect runtime state, export network material, reset state, and continue reasoning.
 
 Several design choices show up throughout the codebase:
 
 - **Tools are Agent primitives, not DevTools menu items**: `list_network_requests` can list an index, inspect a `reqid`, or export exact material with `outputFile`; `evaluate_script` can run in the page, in a paused call frame, and with one local file passed through `localFilePath`.
-- **Outputs should guide the next action**: list output stays short and scannable; detail output is bounded; large results point to export paths; pending requests explicitly tell the Agent to resume before reading response data instead of waiting forever.
+- **Outputs should guide the next action**: list output stays short and scannable; detail output is bounded; large results point to export paths; pending requests distinguish in-flight waiting from a paused debugger instead of blindly telling the Agent to resume or waiting forever.
 - **Local files are the analysis workbench**: `save_script_source`, `list_network_requests(..., outputFile)`, and `evaluate_script(..., localFilePath)` let the Agent move between browser state, network captures, and local files without stuffing huge code or binary blobs into chat context.
 - **State can be cleaned and replayed**: the default profile preserves login state; `--isolated` gives a disposable clean environment; `clear_site_data` clears current-site state for repeated cookie-generation, risk-control, and request-chain analysis.
 - **Anti-detection serves the debugging loop**: silent CDP navigation, real viewport, Google referer, the dedicated Patchright fork, and CloakBrowser exist so the Agent can enter the target page and keep analyzing. This project is not a generic crawler framework.
@@ -156,13 +160,13 @@ Anti-detection is one of js-reverse-mcp's supporting capabilities. The wrapper i
 
 Other navigation-level safeguards (both modes):
 
-- **Silent CDP navigation** — page-load tools never call `Network.enable` / `Debugger.enable`, request/console collection is purely Playwright-level until a tool explicitly needs CDP
+- **Silent CDP navigation** — page-load tools never call `Network.enable` / `Debugger.enable`, request collection is purely Playwright-level until a tool explicitly needs CDP
 - **Google referer** — `new_page` sends `referer: https://www.google.com/` by default
 - **Real OS viewport** — Playwright's fake 1280×720 viewport is disabled; the browser shows your real screen size
 
 When to enable `--cloak`: only for sites that block you on fingerprint despite all of the above. See [docs/cloak.en.md](docs/cloak.en.md) for the full guide and tradeoffs.
 
-## Tools (24)
+## Tools (23)
 
 ### Page & Navigation
 
@@ -213,10 +217,9 @@ When to enable `--cloak`: only for sites that block you on fingerprint despite a
 
 ### Inspection
 
-| Tool                    | Description                                                                                                 |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `evaluate_script`       | Execute JavaScript in page or paused context, with main-world mode, result export, and one local input file |
-| `list_console_messages` | List console messages, or get one by msgid                                                                  |
+| Tool              | Description                                                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `evaluate_script` | Execute JavaScript in page or paused context, with main-world mode, result export, and one local input file |
 
 ## Usage Examples
 

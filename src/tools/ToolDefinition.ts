@@ -116,16 +116,8 @@ export interface Response {
       networkRequestIdInDevToolsUI?: number;
     },
   ): void;
-  setIncludeConsoleData(
-    value: boolean,
-    options?: PaginationOptions & {
-      types?: string[];
-      includePreservedMessages?: boolean;
-    },
-  ): void;
   attachImage(value: ImageContentData): void;
   attachNetworkRequest(reqid: number): void;
-  attachConsoleMessage(msgid: number): void;
   // WebSocket methods
   setIncludeWebSocketConnections(
     value: boolean,

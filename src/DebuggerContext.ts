@@ -131,6 +131,7 @@ export class DebuggerContext {
   #xhrBreakpoints = new Set<string>(); // tracked XHR breakpoint URL patterns
   #enabled = false;
   #pausedState: PausedState = {isPaused: false, callFrames: []};
+  #pendingPauseWaiters = new Set<(reason?: Error) => void>();
 
   /**
    * Enable the debugger and start tracking scripts.
@@ -196,6 +197,11 @@ export class DebuggerContext {
    * Disable the debugger.
    */
   async disable(options: {preserveBreakpoints?: boolean} = {}): Promise<void> {
+    const cancelError = new Error('Debugger disabled while waiting to pause');
+    for (const cancel of [...this.#pendingPauseWaiters]) {
+      cancel(cancelError);
+    }
+
     const client = this.#client;
     if (client) {
       removeCdpEventListener(
@@ -362,29 +368,62 @@ export class DebuggerContext {
 
   /**
    * Wait for the next Debugger.paused event after a step command.
-   * Returns the top call frame from the new paused state.
+   * Returns a cancellable handle so send failures or disable() cleanly remove
+   * the listener and timer without leaving behind a delayed rejection.
    */
-  #waitForPaused(timeoutMs = 10000): Promise<CallFrame> {
-    return new Promise<CallFrame>((resolve, reject) => {
+  #waitForPaused(timeoutMs = 10000): {
+    promise: Promise<CallFrame>;
+    cancel: (reason?: Error) => void;
+  } {
+    let cancel: (reason?: Error) => void = () => undefined;
+
+    const promise = new Promise<CallFrame>((resolve, reject) => {
       const client = this.#client;
       if (!client) {
         reject(new Error('Debugger not enabled'));
         return;
       }
 
-      const timer = setTimeout(() => {
+      let settled = false;
+
+      const cleanup = () => {
+        clearTimeout(timer);
         removeCdpEventListener(client, 'Debugger.paused', onPaused);
-        reject(new Error('Timed out waiting for debugger to pause after step'));
+        this.#pendingPauseWaiters.delete(cancel);
+      };
+
+      const finishResolve = (frame: CallFrame) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(frame);
+      };
+
+      const finishReject = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+
+      cancel = (reason?: Error) => {
+        finishReject(
+          reason ?? new Error('Cancelled waiting for debugger to pause'),
+        );
+      };
+
+      const timer = setTimeout(() => {
+        finishReject(
+          new Error('Timed out waiting for debugger to pause after step'),
+        );
       }, timeoutMs);
 
       const onPaused = (event: Protocol.Debugger.PausedEvent): void => {
-        clearTimeout(timer);
-        removeCdpEventListener(client, 'Debugger.paused', onPaused);
         // The #onPaused handler will also fire and update #pausedState.
         // We resolve with the top frame from the event directly.
         const topFrame = event.callFrames[0];
         if (topFrame) {
-          resolve({
+          finishResolve({
             callFrameId: topFrame.callFrameId,
             functionName: topFrame.functionName || '<anonymous>',
             location: {
@@ -397,12 +436,35 @@ export class DebuggerContext {
             this: {type: topFrame.this.type},
           });
         } else {
-          reject(new Error('Paused with no call frames'));
+          finishReject(new Error('Paused with no call frames'));
         }
       };
 
+      this.#pendingPauseWaiters.add(cancel);
       addCdpEventListener(client, 'Debugger.paused', onPaused);
     });
+
+    return {promise, cancel};
+  }
+
+  async #performStep(
+    command: 'Debugger.stepOver' | 'Debugger.stepInto' | 'Debugger.stepOut',
+  ): Promise<CallFrame> {
+    if (!this.#client) {
+      throw new Error('Debugger not enabled');
+    }
+    if (!this.#pausedState.isPaused) {
+      throw new Error('Execution is not paused');
+    }
+    const waiter = this.#waitForPaused();
+    try {
+      await this.#client.send(command);
+    } catch (error) {
+      waiter.cancel();
+      void waiter.promise.catch(() => undefined);
+      throw error;
+    }
+    return waiter.promise;
   }
 
   /**
@@ -410,15 +472,7 @@ export class DebuggerContext {
    * Returns the top call frame after pausing.
    */
   async stepOver(): Promise<CallFrame> {
-    if (!this.#client) {
-      throw new Error('Debugger not enabled');
-    }
-    if (!this.#pausedState.isPaused) {
-      throw new Error('Execution is not paused');
-    }
-    const pausedPromise = this.#waitForPaused();
-    await this.#client.send('Debugger.stepOver');
-    return pausedPromise;
+    return this.#performStep('Debugger.stepOver');
   }
 
   /**
@@ -426,15 +480,7 @@ export class DebuggerContext {
    * Returns the top call frame after pausing.
    */
   async stepInto(): Promise<CallFrame> {
-    if (!this.#client) {
-      throw new Error('Debugger not enabled');
-    }
-    if (!this.#pausedState.isPaused) {
-      throw new Error('Execution is not paused');
-    }
-    const pausedPromise = this.#waitForPaused();
-    await this.#client.send('Debugger.stepInto');
-    return pausedPromise;
+    return this.#performStep('Debugger.stepInto');
   }
 
   /**
@@ -442,15 +488,7 @@ export class DebuggerContext {
    * Returns the top call frame after pausing.
    */
   async stepOut(): Promise<CallFrame> {
-    if (!this.#client) {
-      throw new Error('Debugger not enabled');
-    }
-    if (!this.#pausedState.isPaused) {
-      throw new Error('Execution is not paused');
-    }
-    const pausedPromise = this.#waitForPaused();
-    await this.#client.send('Debugger.stepOut');
-    return pausedPromise;
+    return this.#performStep('Debugger.stepOut');
   }
 
   /**
@@ -855,24 +893,33 @@ export class DebuggerContext {
   }
 
   /**
-   * Search for a string in all scripts.
+   * Search for a string in loaded scripts, optionally pre-filtering by a
+   * case-insensitive URL substring (which excludes unnamed inline/eval scripts).
    */
   async searchInScripts(
     query: string,
     options: {
       caseSensitive?: boolean;
       isRegex?: boolean;
+      urlFilter?: string;
     } = {},
   ): Promise<SearchResult> {
     if (!this.#client) {
       throw new Error('Debugger not enabled');
     }
 
-    const {caseSensitive = false, isRegex = false} = options;
+    const {caseSensitive = false, isRegex = false, urlFilter} = options;
+    const lowerFilter = urlFilter ? urlFilter.toLowerCase() : undefined;
     const matches: SearchMatch[] = [];
 
-    // Search in each script
+    // Search in matching scripts
     for (const script of this.#scripts.values()) {
+      if (
+        lowerFilter &&
+        (!script.url || !script.url.toLowerCase().includes(lowerFilter))
+      ) {
+        continue;
+      }
       try {
         const result = await this.#client.send('Debugger.searchInContent', {
           scriptId: script.scriptId,

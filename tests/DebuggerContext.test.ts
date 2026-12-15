@@ -16,6 +16,7 @@ function createSession(
     failEnableOnce?: boolean;
     objectPromiseResult?: boolean;
     failBreakpointRemoval?: boolean;
+    failStepCommand?: boolean;
   } = {},
 ) {
   const handlers = new Map<string, Set<(payload: unknown) => void>>();
@@ -95,6 +96,13 @@ function createSession(
             throw new Error('remove failed');
           }
           return {};
+        case 'Debugger.stepOver':
+        case 'Debugger.stepInto':
+        case 'Debugger.stepOut':
+          if (options.failStepCommand) {
+            throw new Error(`${method} failed`);
+          }
+          return {};
         default:
           return {};
       }
@@ -134,6 +142,17 @@ function createSession(
         endLine: 0,
         endColumn: 25,
         hash: '',
+      });
+    },
+    emitScript(scriptId: string, url: string) {
+      session.emit('Debugger.scriptParsed', {
+        scriptId,
+        url,
+        startLine: 0,
+        startColumn: 0,
+        endLine: 0,
+        endColumn: 25,
+        hash: `h-${scriptId}`,
       });
     },
   };
@@ -294,4 +313,56 @@ test('source search includes inline/eval scripts without URLs', async () => {
       lineContent: 'const inlineToken = true;',
     },
   ]);
+});
+
+test('source search pre-filters scripts by urlFilter before sending CDP searchInContent', async () => {
+  const fake = createSession();
+  const context = new DebuggerContext();
+  await context.enable(fake.session);
+
+  for (let i = 0; i < 100; i++) {
+    fake.emitScript(
+      `s-${i}`,
+      i === 1 ? 'http://localhost/1.JS' : `http://localhost/${i}.js`,
+    );
+  }
+  fake.emitInlineScript();
+
+  const filtered = await context.searchInScripts('inlineToken', {
+    urlFilter: '/1.js',
+  });
+  const filteredCalls = fake.commands.filter(
+    command => command.method === 'Debugger.searchInContent',
+  );
+  assert.equal(filteredCalls.length, 1);
+  assert.equal(filtered.matches.length, 1);
+  assert.equal(filtered.matches[0].url, 'http://localhost/1.JS');
+
+  fake.commands.length = 0;
+  const unfiltered = await context.searchInScripts('inlineToken');
+  const unfilteredCalls = fake.commands.filter(
+    command => command.method === 'Debugger.searchInContent',
+  );
+  assert.equal(unfilteredCalls.length, 101);
+  assert.equal(unfiltered.matches.length, 101);
+});
+
+test('step send failure cleans up pause listeners without leaving dangling waiters', async () => {
+  for (const method of ['stepOver', 'stepInto', 'stepOut'] as const) {
+    const fake = createSession('fulfilled', {failStepCommand: true});
+    const context = new DebuggerContext();
+    await context.enable(fake.session);
+    fake.emitPaused();
+
+    assert.equal(fake.handlers.get('Debugger.paused')?.size, 1);
+    await assert.rejects(() => context[method](), /failed/);
+    assert.equal(
+      fake.handlers.get('Debugger.paused')?.size,
+      1,
+      `${method} must remove its temporary paused listener on send failure`,
+    );
+
+    await context.disable();
+    assert.equal(fake.handlers.get('Debugger.paused')?.size, 0);
+  }
 });

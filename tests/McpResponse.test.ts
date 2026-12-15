@@ -45,8 +45,6 @@ test('paginates Set-Cookie flow like every other list output', async () => {
 
   const result = await response.format('list_network_requests', context, {
     bodies: {},
-    consoleData: undefined,
-    consoleListData: undefined,
   });
   assert.equal(result[0].type, 'text');
   const text = result[0].text;
@@ -84,8 +82,6 @@ test('network listing does not reverse collector storage in place', async () => 
     response.setIncludeNetworkRequests(true);
     const [content] = await response.format('list_network_requests', context, {
       bodies: {},
-      consoleData: undefined,
-      consoleListData: undefined,
     });
     assert.equal(content.type, 'text');
     return content.text;
@@ -107,8 +103,6 @@ test('an empty list still returns pagination and rejects later pages', async () 
   response.setIncludeNetworkRequests(true, {pageIdx: 0});
   await response.format('list_network_requests', context, {
     bodies: {},
-    consoleData: undefined,
-    consoleListData: undefined,
   });
   assert.deepEqual(response.createStructuredContent('list_network_requests'), {
     ok: true,
@@ -132,12 +126,104 @@ test('an empty list still returns pagination and rejects later pages', async () 
   await assert.rejects(
     invalid.format('list_network_requests', context, {
       bodies: {},
-      consoleData: undefined,
-      consoleListData: undefined,
     }),
     /pageIdx 1 is outside/,
   );
 });
+
+test('attaching reqid=0 still resolves through context instead of returning empty success', async () => {
+  let lookedUpId: number | undefined;
+  const context = {
+    getNetworkRequestById: (id: number) => {
+      lookedUpId = id;
+      throw new Error('Request not found for selected page');
+    },
+  } as unknown as McpContext;
+
+  const response = new McpResponse();
+  response.attachNetworkRequest(0);
+  await assert.rejects(
+    response.handle('list_network_requests', context),
+    /Request not found/,
+  );
+  assert.equal(lookedUpId, 0);
+});
+
+test('pending request details reflect actual debugger pause state', async () => {
+  const pendingReq = createPendingRequest('https://example.test/slow');
+  const renderDetail = async (isPaused: boolean) => {
+    const context = {
+      debuggerContext: {isPaused: () => isPaused},
+      getNetworkRequestById: () => pendingReq,
+    } as unknown as McpContext;
+    const response = new McpResponse();
+    response.attachNetworkRequest(4);
+    const [content] = await response.handle('list_network_requests', context);
+    assert.equal(content.type, 'text');
+    return content.text;
+  };
+
+  const runningText = await renderDetail(false);
+  assert.match(runningText, /\[pending: waiting for response\]/);
+  assert.doesNotMatch(runningText, /pause_or_resume/);
+
+  const pausedText = await renderDetail(true);
+  assert.match(
+    pausedText,
+    /\[pending: execution paused; resume before reading response data\]/,
+  );
+  assert.match(pausedText, /pause_or_resume\(action="resume"\)/);
+});
+
+test('empty page list renders cleanly without reading a selected page', async () => {
+  const context = {
+    createPagesSnapshot: async () => [],
+    getPages: () => [],
+    getSelectedFrame: () => {
+      throw new Error('should not be called when no pages exist');
+    },
+    getSelectedPage: () => {
+      throw new Error('should not be called when no pages exist');
+    },
+  } as unknown as McpContext;
+
+  const response = new McpResponse();
+  response.setIncludePages(true);
+  await response.handle('select_page', context);
+  assert.deepEqual(
+    (response.createStructuredContent('select_page').data as {pages: unknown[]})
+      .pages,
+    [],
+  );
+});
+
+function createPendingRequest(url: string): HTTPRequest {
+  return {
+    failure: () => null,
+    headers: () => ({}),
+    headersArray: async () => [],
+    method: () => 'GET',
+    postData: () => null,
+    postDataBuffer: () => null,
+    redirectedFrom: () => null,
+    resourceType: () => 'fetch',
+    response: async () => {
+      throw new Error('response() must not be awaited for pending requests');
+    },
+    timing: () => ({
+      startTime: 0,
+      domainLookupStart: -1,
+      domainLookupEnd: -1,
+      connectStart: -1,
+      secureConnectionStart: -1,
+      connectEnd: -1,
+      requestStart: -1,
+      responseStart: -1,
+      responseEnd: -1,
+    }),
+    url: () => url,
+  } as unknown as HTTPRequest;
+}
 
 function createCookieRequest(opts: {
   url: string;

@@ -81,6 +81,8 @@ export const listNetworkRequests = defineTool({
   schema: {
     reqid: zod
       .number()
+      .int()
+      .positive()
       .optional()
       .describe(
         'Inspect one captured request by the reqid returned by request-list or cookie-flow mode. Omit it to list/filter requests or trace cookie setters. Add outputFile when exact, complete, or large data is needed.',
@@ -163,6 +165,7 @@ export const listNetworkRequests = defineTool({
         const exported = await exportNetworkRequestPart(
           networkRequest,
           outputPart,
+          {debuggerPaused: context.debuggerContext.isPaused()},
         );
         const file = await context.saveFile(
           exported.data,
@@ -204,7 +207,7 @@ export const listNetworkRequests = defineTool({
 
 export const clearNetworkRequests = defineTool({
   name: 'clear_network_requests',
-  description: `Discard captured HTTP(S) evidence for the currently selected page after confirm=true. Use this immediately before reproducing an action when a clean network capture window is needed; do not use it to reset login, cookies, cache, or other browser state. It irreversibly clears the in-memory request queue, cached response bodies, and initiator maps only. Browser cookies, HTTP cache, origin storage, console messages, and WebSocket connections/messages are unchanged; use clear_site_data for cookie and storage reset. New captures continue above the previous reqid high-water mark because reqids are never reused.`,
+  description: `Discard captured HTTP(S) evidence for the currently selected page after confirm=true. Use this immediately before reproducing an action when a clean network capture window is needed; do not use it to reset login, cookies, cache, or other browser state. It irreversibly clears the in-memory request queue, cached response bodies, and initiator maps only. Browser cookies, HTTP cache, origin storage, and WebSocket connections/messages are unchanged; use clear_site_data for cookie and storage reset. New captures continue above the previous reqid high-water mark because reqids are never reused.`,
   annotations: {
     title: 'Clear Network Requests',
     category: ToolCategory.NETWORK,

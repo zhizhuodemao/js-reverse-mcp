@@ -12,6 +12,7 @@ import {
   getFormattedHeaderEntries,
   getFormattedResponseBody,
   getFormattedSetCookieEntries,
+  getNetworkRequestExportHints,
   getSetCookieFlowValues,
   getShortDescriptionForRequestAsync,
   getStatusFromRequestAsync,
@@ -23,6 +24,7 @@ import type {
   HTTPRequest,
   Response as HTTPResponse,
 } from '../../src/third_party/index.js';
+import {ToolError} from '../../src/ToolError.js';
 
 test('redacts sensitive inline header values', () => {
   const lines = getFormattedHeaderEntries([
@@ -90,35 +92,64 @@ test('formats pending request list entries without waiting for a response', asyn
   const request = createPendingRequest();
 
   assert.equal(
-    await getShortDescriptionForRequestAsync(request, 7, false, true),
-    'reqid=7 [time unavailable, pending] [xhr] POST https://example.test/api?a=1 [pending: resume execution before reading response data]',
+    await getShortDescriptionForRequestAsync(
+      request,
+      7,
+      false,
+      true,
+      '',
+      false,
+    ),
+    'reqid=7 [time unavailable, pending] [xhr] POST https://example.test/api?a=1 [pending: waiting for response]',
+  );
+  assert.equal(
+    await getShortDescriptionForRequestAsync(request, 7, false, true, '', true),
+    'reqid=7 [time unavailable, pending] [xhr] POST https://example.test/api?a=1 [pending: execution paused; resume before reading response data]',
   );
 });
 
-test('formats pending request status without waiting for a response', async () => {
+test('formats pending request status accurately for running vs paused debugger', async () => {
   const request = createPendingRequest();
 
   assert.equal(
-    await getStatusFromRequestAsync(request),
-    '[pending: resume execution before reading response data]',
+    await getStatusFromRequestAsync(request, false),
+    '[pending: waiting for response]',
   );
+  assert.equal(
+    await getStatusFromRequestAsync(request, true),
+    '[pending: execution paused; resume before reading response data]',
+  );
+
+  const runningHints = await getNetworkRequestExportHints(request, 7, false);
+  assert.ok(runningHints.some(hint => /Retry later/.test(hint)));
+  assert.ok(!runningHints.some(hint => /pause_or_resume/.test(hint)));
+
+  const pausedHints = await getNetworkRequestExportHints(request, 7, true);
+  assert.ok(pausedHints.some(hint => /pause_or_resume/.test(hint)));
 });
 
-test('rejects pending response exports without waiting for a response', async () => {
+test('rejects pending response exports with retryable PRECONDITION_FAILED', async () => {
   const request = createPendingRequest();
 
-  await assert.rejects(
-    () => exportNetworkRequestPart(request, 'responseHeaders'),
-    /Request is pending/,
-  );
-  await assert.rejects(
-    () => exportNetworkRequestPart(request, 'responseBody'),
-    /Request is pending/,
-  );
-  await assert.rejects(
-    () => exportNetworkRequestPart(request, 'all'),
-    /Request is pending/,
-  );
+  for (const part of ['responseHeaders', 'responseBody', 'all'] as const) {
+    await assert.rejects(
+      () => exportNetworkRequestPart(request, part, {debuggerPaused: false}),
+      (error: unknown) =>
+        error instanceof ToolError &&
+        error.code === 'PRECONDITION_FAILED' &&
+        error.retryable === true &&
+        /still pending/.test(error.message) &&
+        !/pause_or_resume/.test(error.message),
+    );
+    await assert.rejects(
+      () => exportNetworkRequestPart(request, part, {debuggerPaused: true}),
+      (error: unknown) =>
+        error instanceof ToolError &&
+        error.code === 'PRECONDITION_FAILED' &&
+        error.retryable === true &&
+        /pause_or_resume/.test(error.message),
+    );
+  }
 });
 
 test('rejects an unknown outputPart instead of returning undefined', async () => {

@@ -39,7 +39,6 @@ import {
 } from './third_party/index.js';
 import {runAbortableOperation} from './ToolCallRunner.js';
 import {normalizeToolError} from './ToolError.js';
-import * as consoleTools from './tools/console.js';
 import * as debuggerTools from './tools/debugger.js';
 import * as frameTools from './tools/frames.js';
 import * as interactionTools from './tools/interaction.js';
@@ -253,7 +252,6 @@ function registerTool(tool: ToolDefinition): void {
 }
 
 const tools = [
-  ...Object.values(consoleTools),
   ...Object.values(debuggerTools),
   ...Object.values(frameTools),
   ...Object.values(interactionTools),

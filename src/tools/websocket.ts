@@ -51,6 +51,8 @@ export const getWebSocketMessages = defineTool({
   schema: {
     wsid: zod
       .number()
+      .int()
+      .positive()
       .optional()
       .describe(
         'Select a WebSocket connection by the wsid returned from connection-list mode. Omit it to list captured connections before inspecting their frames.',

@@ -14,11 +14,10 @@ import {DebuggerContext} from './DebuggerContext.js';
 import {extractUrlLikeFromDevToolsTitle, urlsEqual} from './DevtoolsUtils.js';
 import type {TrafficSummary} from './formatters/websocketFormatter.js';
 import {assertLocalFileWriteAllowed} from './LocalFileAccess.js';
-import {NetworkCollector, ConsoleCollector} from './PageCollector.js';
+import {NetworkCollector} from './PageCollector.js';
 import type {ListenerMap, RequestInitiator} from './PageCollector.js';
 import type {
   BrowserContext,
-  ConsoleMessage,
   Debugger,
   Dialog,
   Frame,
@@ -63,7 +62,6 @@ export class McpContext implements Context {
   #pageToDevToolsPage = new Map<Page, Page>();
   #selectedPage?: Page;
   #networkCollector: NetworkCollector;
-  #consoleCollector: ConsoleCollector;
   #webSocketCollector: WebSocketCollector;
 
   #dialog?: Dialog;
@@ -86,26 +84,6 @@ export class McpContext implements Context {
       undefined,
     );
 
-    this.#consoleCollector = new ConsoleCollector(
-      this.browserContext,
-      collect => {
-        return {
-          console: event => {
-            collect(event);
-          },
-          pageerror: event => {
-            if (event instanceof Error) {
-              collect(event);
-            } else {
-              const error = new Error(`${event}`);
-              error.stack = undefined;
-              collect(error);
-            }
-          },
-        } as ListenerMap;
-      },
-    );
-
     this.#webSocketCollector = new WebSocketCollector(
       this.browserContext,
       this.sessionProvider,
@@ -122,11 +100,10 @@ export class McpContext implements Context {
     // per page load, which can create detectable discrepancies.
 
     // Initialize Playwright-level listeners early so that page load requests
-    // and console messages are captured immediately. These only register
-    // Node.js event listeners on Playwright objects — no extra CDP domains
-    // are activated, so anti-bot systems cannot detect them.
+    // are captured immediately. These only register Node.js event listeners on
+    // Playwright objects — no extra CDP domains are activated, so anti-bot
+    // systems cannot detect them.
     await this.#networkCollector.init();
-    await this.#consoleCollector.init();
 
     // NOTE: CDP-heavy collectors (initiator collection, WebSocket CDP events,
     // Debugger.enable) are NOT initialized here.
@@ -219,7 +196,6 @@ export class McpContext implements Context {
 
   dispose() {
     this.#networkCollector.dispose();
-    this.#consoleCollector.dispose();
     this.#webSocketCollector.dispose();
     void this.#debuggerContext.disable();
   }
@@ -298,30 +274,14 @@ export class McpContext implements Context {
     return this.#networkCollector.clear(page);
   }
 
-  getConsoleData(
-    includePreservedMessages?: boolean,
-  ): Array<ConsoleMessage | Error> {
-    const page = this.getSelectedPage();
-    return this.#consoleCollector.getData(page, includePreservedMessages);
-  }
-
-  getConsoleMessageStableId(message: ConsoleMessage | Error): number {
-    return this.#consoleCollector.getIdForResource(message);
-  }
-
-  getConsoleMessageById(id: number): ConsoleMessage | Error {
-    return this.#consoleCollector.getById(this.getSelectedPage(), id);
-  }
-
   async newPage(): Promise<Page> {
     const page = await this.browserContext.newPage();
     await this.createPagesSnapshot();
     await this.selectPage(page);
-    // Always add to network/console collectors — their Playwright listeners
-    // are active from startup. addPage() internally handles CDP setup if
-    // initCdp() has already been called.
+    // Always add to network collector — its Playwright listeners are active
+    // from startup. addPage() internally handles CDP setup if initCdp() has
+    // already been called.
     await this.#networkCollector.addPage(page);
-    await this.#consoleCollector.addPage(page);
     // WebSocket collector is fully CDP-based, only add if initialized.
     if (this.#initializedCapabilities.has('websocket')) {
       await this.#webSocketCollector.addPage(page);
@@ -450,7 +410,15 @@ export class McpContext implements Context {
     );
 
     if (!this.#selectedPage || this.#pages.indexOf(this.#selectedPage) === -1) {
-      await this.selectPage(this.#pages[0]);
+      if (this.#pages.length > 0) {
+        await this.selectPage(this.#pages[0]);
+      } else {
+        if (this.#selectedPage) {
+          this.#selectedPage.off('dialog', this.#dialogHandler);
+        }
+        this.#selectedPage = undefined;
+        this.#selectedFrame = undefined;
+      }
     }
 
     // Skip DevTools window detection when collectors aren't initialized.

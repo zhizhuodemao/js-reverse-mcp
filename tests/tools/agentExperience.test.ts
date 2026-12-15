@@ -14,9 +14,9 @@ import {McpContext} from '../../src/McpContext.js';
 import {McpResponse} from '../../src/McpResponse.js';
 import {zod} from '../../src/third_party/index.js';
 import {ToolError} from '../../src/ToolError.js';
-import {listConsoleMessages} from '../../src/tools/console.js';
 import {
   getRequestInitiator,
+  getScriptSource,
   listScripts,
   pauseOrResume,
   searchInSources,
@@ -97,7 +97,7 @@ test('major tools expose typed data schemas inside the common envelope', () => {
     'inline_or_eval',
   );
   assert.ok(listNetworkRequests.outputSchema);
-  assert.ok(listConsoleMessages.outputSchema);
+  assert.ok(getScriptSource.outputSchema);
   assert.ok(getWebSocketMessages.outputSchema);
   assert.ok(screenshot.outputSchema, 'non-major tools inherit the envelope');
 });
@@ -469,16 +469,89 @@ test('click_element never falls through to a replacement node', async () => {
   );
 });
 
+test('get_script_source returns structured preview metadata for truncated long lines', async () => {
+  const exact1000 = `//${'a'.repeat(998)}`;
+  const exact1001 = `//${'b'.repeat(999)}`;
+
+  const runRead = async (source: string) => {
+    const structured: Record<string, unknown> = {};
+    const lines: string[] = [];
+    await getScriptSource.handler(
+      {
+        params: zod.object(getScriptSource.schema).parse({
+          scriptId: 's-1',
+          startLine: 1,
+          endLine: 1,
+        }),
+      },
+      {
+        appendResponseLine: (line: string) => lines.push(line),
+        setStructuredContent: (value: Record<string, unknown>) =>
+          Object.assign(structured, value),
+      } as never,
+      {
+        debuggerContext: {
+          isEnabled: () => true,
+          getScriptSource: async () => ({scriptSource: source}),
+        },
+      } as never,
+    );
+    return {structured, lines};
+  };
+
+  const full = await runRead(exact1000);
+  assert.equal(full.structured.source, exact1000);
+  assert.equal(full.structured.truncated, undefined);
+
+  const truncated = await runRead(exact1001);
+  assert.deepEqual(truncated.structured, {
+    scriptId: 's-1',
+    sourceType: 'javascript',
+    startLine: 1,
+    endLine: 1,
+    totalLines: 1,
+    totalChars: 1001,
+    lineOffset: 0,
+    source: `${exact1001.substring(0, 1000)}...`,
+    truncated: true,
+  });
+});
+
+test('get_script_source rejects invalid line, offset, and length bounds', async () => {
+  const schema = zod.object(getScriptSource.schema);
+  assert.throws(() => schema.parse({scriptId: '1', startLine: 0}));
+  assert.throws(() => schema.parse({scriptId: '1', endLine: 0}));
+  assert.throws(() => schema.parse({scriptId: '1', offset: -1}));
+  assert.throws(() => schema.parse({scriptId: '1', offset: 0, length: 0}));
+  assert.throws(() => schema.parse({scriptId: '1', offset: 20, length: -10}));
+  assert.equal(schema.parse({scriptId: '1', offset: 0}).offset, 0);
+
+  await assert.rejects(
+    getScriptSource.handler(
+      {
+        params: schema.parse({scriptId: '1', startLine: 5, endLine: 2}),
+      },
+      {
+        appendResponseLine: () => undefined,
+        setStructuredContent: () => undefined,
+      } as never,
+      {
+        debuggerContext: {
+          isEnabled: () => true,
+          getScriptSource: async () => ({scriptSource: 'a\nb\nc\nd\ne\n'}),
+        },
+      } as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+  );
+});
+
 test('tools declare only their required collector capabilities', () => {
   assert.deepEqual(listNetworkRequests.capabilities, [
     'network',
     'devtools-ui',
   ]);
-  assert.equal(
-    listConsoleMessages.capabilities,
-    undefined,
-    'console collection uses Playwright listeners and needs no CDP domain',
-  );
   assert.deepEqual(getWebSocketMessages.capabilities, ['websocket']);
   assert.equal(screenshot.capabilities, undefined);
 });

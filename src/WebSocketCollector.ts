@@ -81,7 +81,7 @@ function createIdGenerator() {
   let i = 1;
   return () => {
     if (i === Number.MAX_SAFE_INTEGER) {
-      i = 0;
+      i = 1;
     }
     return i++;
   };

@@ -7,6 +7,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
+import {McpContext} from '../../src/McpContext.js';
+import type {BrowserContext, Debugger} from '../../src/third_party/index.js';
 import {normalizeToolError} from '../../src/ToolError.js';
 import {
   navigatePage,
@@ -296,4 +298,18 @@ test('select_page waits for debugger reinitialization before returning', async (
   selected.resolve();
   await call;
   assert.equal(settled, true);
+});
+
+test('createPagesSnapshot handles an empty browser page list without throwing', async () => {
+  const browserContext = {
+    pages: () => [],
+    on: () => browserContext,
+    off: () => browserContext,
+  } as unknown as BrowserContext;
+  const logger = (() => undefined) as unknown as Debugger;
+
+  const context = await McpContext.from(browserContext, logger);
+  assert.deepEqual(context.getPages(), []);
+  assert.throws(() => context.getSelectedPage(), /No page selected/);
+  context.dispose();
 });

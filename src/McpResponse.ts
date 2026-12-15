@@ -4,12 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type {ConsoleMessageData} from './formatters/consoleFormatter.js';
-import {
-  formatConsoleArgValue,
-  formatConsoleEventShort,
-  formatConsoleEventVerbose,
-} from './formatters/consoleFormatter.js';
 import {
   getFormattedHeaderEntries,
   getFormattedResponseBody,
@@ -35,11 +29,7 @@ import {
 } from './formatters/websocketFormatter.js';
 import {formatBrowserUrlForOutput} from './LocalFileAccess.js';
 import type {McpContext} from './McpContext.js';
-import type {
-  ConsoleMessage,
-  ImageContent,
-  TextContent,
-} from './third_party/index.js';
+import type {ImageContent, TextContent} from './third_party/index.js';
 import {ToolError} from './ToolError.js';
 import type {ImageContentData, Response} from './tools/ToolDefinition.js';
 import {paginate} from './utils/pagination.js';
@@ -49,7 +39,6 @@ export class McpResponse implements Response {
   #includePages = false;
   #pagesPagination?: PaginationOptions;
   #attachedNetworkRequestId?: number;
-  #attachedConsoleMessageId?: number;
   #textResponseLines: string[] = [];
   #images: ImageContentData[] = [];
   #networkRequestsOptions?: {
@@ -60,12 +49,6 @@ export class McpResponse implements Response {
     urlFilter?: string;
     cookieName?: string;
     networkRequestIdInDevToolsUI?: number;
-  };
-  #consoleDataOptions?: {
-    include: boolean;
-    pagination?: PaginationOptions;
-    types?: string[];
-    includePreservedMessages?: boolean;
   };
   #webSocketOptions?: {
     include: boolean;
@@ -128,38 +111,8 @@ export class McpResponse implements Response {
     };
   }
 
-  setIncludeConsoleData(
-    value: boolean,
-    options?: PaginationOptions & {
-      types?: string[];
-      includePreservedMessages?: boolean;
-    },
-  ): void {
-    if (!value) {
-      this.#consoleDataOptions = undefined;
-      return;
-    }
-
-    this.#consoleDataOptions = {
-      include: value,
-      pagination:
-        options?.pageSize || options?.pageIdx
-          ? {
-              pageSize: options.pageSize,
-              pageIdx: options.pageIdx,
-            }
-          : undefined,
-      types: options?.types,
-      includePreservedMessages: options?.includePreservedMessages,
-    };
-  }
-
   attachNetworkRequest(reqid: number): void {
     this.#attachedNetworkRequestId = reqid;
-  }
-
-  attachConsoleMessage(msgid: number): void {
-    this.#attachedConsoleMessageId = msgid;
   }
 
   setIncludeWebSocketConnections(
@@ -200,9 +153,6 @@ export class McpResponse implements Response {
     return this.#networkRequestsOptions?.include ?? false;
   }
 
-  get includeConsoleData(): boolean {
-    return this.#consoleDataOptions?.include ?? false;
-  }
   get includeWebSocketConnections(): boolean {
     return this.#webSocketOptions?.include ?? false;
   }
@@ -214,12 +164,6 @@ export class McpResponse implements Response {
   }
   get networkRequestsPageIdx(): number | undefined {
     return this.#networkRequestsOptions?.pagination?.pageIdx;
-  }
-  get consoleMessagesPageIdx(): number | undefined {
-    return this.#consoleDataOptions?.pagination?.pageIdx;
-  }
-  get consoleMessagesTypes(): string[] | undefined {
-    return this.#consoleDataOptions?.types;
   }
 
   appendResponseLine(value: string): void {
@@ -251,7 +195,7 @@ export class McpResponse implements Response {
       responseBody?: string;
     } = {};
 
-    if (this.#attachedNetworkRequestId) {
+    if (this.#attachedNetworkRequestId !== undefined) {
       const request = context.getNetworkRequestById(
         this.#attachedNetworkRequestId,
       );
@@ -264,84 +208,8 @@ export class McpResponse implements Response {
       }
     }
 
-    let consoleData: ConsoleMessageData | undefined;
-
-    if (this.#attachedConsoleMessageId) {
-      const message = context.getConsoleMessageById(
-        this.#attachedConsoleMessageId,
-      );
-      const consoleMessageStableId = this.#attachedConsoleMessageId;
-      if ('args' in message) {
-        const consoleMessage = message as ConsoleMessage;
-        consoleData = {
-          consoleMessageStableId,
-          type: consoleMessage.type(),
-          message: consoleMessage.text(),
-          args: await Promise.all(
-            consoleMessage.args().map(async arg => {
-              const stringArg = await arg.jsonValue().catch(() => {
-                // Ignore errors.
-              });
-              return formatConsoleArgValue(stringArg);
-            }),
-          ),
-        };
-      } else {
-        consoleData = {
-          consoleMessageStableId,
-          type: 'error',
-          message: (message as Error).message,
-          args: [],
-        };
-      }
-      this.setStructuredContent({message: consoleData});
-    }
-
-    let consoleListData: ConsoleMessageData[] | undefined;
-    if (this.#consoleDataOptions?.include) {
-      let messages = context.getConsoleData(
-        this.#consoleDataOptions.includePreservedMessages,
-      );
-
-      if (this.#consoleDataOptions.types?.length) {
-        const normalizedTypes = new Set(this.#consoleDataOptions.types);
-        messages = messages.filter(message => {
-          if ('type' in message) {
-            return normalizedTypes.has(message.type());
-          }
-          return normalizedTypes.has('error');
-        });
-      }
-
-      consoleListData = (
-        await Promise.all(
-          messages.map(async (item): Promise<ConsoleMessageData | null> => {
-            const consoleMessageStableId =
-              context.getConsoleMessageStableId(item);
-            if ('args' in item) {
-              const consoleMessage = item as ConsoleMessage;
-              return {
-                consoleMessageStableId,
-                type: consoleMessage.type(),
-                message: consoleMessage.text(),
-                argCount: consoleMessage.args().length,
-              };
-            }
-            return {
-              consoleMessageStableId,
-              type: 'error',
-              message: (item as Error).message,
-              args: [],
-            };
-          }),
-        )
-      ).filter(item => item !== null);
-    }
-
     return this.format(toolName, context, {
       bodies,
-      consoleData,
-      consoleListData,
     });
   }
 
@@ -353,8 +221,6 @@ export class McpResponse implements Response {
         requestBody?: string;
         responseBody?: string;
       };
-      consoleData: ConsoleMessageData | undefined;
-      consoleListData: ConsoleMessageData[] | undefined;
     },
   ): Promise<Array<TextContent | ImageContent>> {
     const response = [`# ${toolName} response`];
@@ -385,21 +251,28 @@ export class McpResponse implements Response {
       });
 
       // Show selected frame if not main frame
-      const selectedFrame = context.getSelectedFrame();
-      const mainFrame = context.getSelectedPage().mainFrame();
-      if (selectedFrame !== mainFrame) {
-        const name = selectedFrame.name()
-          ? ` name="${selectedFrame.name()}"`
-          : '';
-        response.push(`## Selected Frame`);
-        response.push(`${selectedFrame.url()}${name}`);
+      if (pages.length > 0) {
+        const selectedFrame = context.getSelectedFrame();
+        const mainFrame = context.getSelectedPage().mainFrame();
+        if (selectedFrame !== mainFrame) {
+          const name = selectedFrame.name()
+            ? ` name="${selectedFrame.name()}"`
+            : '';
+          response.push(`## Selected Frame`);
+          response.push(`${selectedFrame.url()}${name}`);
+        }
       }
     }
 
+    const debuggerPaused = context.debuggerContext?.isPaused() ?? false;
+
     response.push(
-      ...(await this.#formatNetworkRequestData(context, data.bodies)),
+      ...(await this.#formatNetworkRequestData(
+        context,
+        data.bodies,
+        debuggerPaused,
+      )),
     );
-    response.push(...this.#formatConsoleData(data.consoleData));
 
     if (this.#networkRequestsOptions?.include) {
       let requests = context.getNetworkRequests();
@@ -513,6 +386,8 @@ export class McpResponse implements Response {
                 context.getNetworkRequestStableId(request) ===
                   this.#networkRequestsOptions?.networkRequestIdInDevToolsUI,
                 true,
+                '',
+                debuggerPaused,
               ),
             );
           }
@@ -526,35 +401,13 @@ export class McpResponse implements Response {
               url: request.url(),
               method: request.method(),
               resourceType: request.resourceType(),
-              status: await getStatusFromRequestAsync(request),
+              status: await getStatusFromRequestAsync(request, debuggerPaused),
               pending: isRequestPending(request),
             })),
           ),
           pagination: data.pagination,
         });
       }
-    }
-
-    if (this.#consoleDataOptions?.include) {
-      const messages = data.consoleListData ?? [];
-
-      response.push('## Console messages');
-      const consoleData = this.#dataWithPagination(
-        messages,
-        this.#consoleDataOptions.pagination,
-      );
-      if (messages.length) {
-        response.push(...consoleData.info);
-        response.push(
-          ...consoleData.items.map(message => formatConsoleEventShort(message)),
-        );
-      } else {
-        response.push('<no console messages found>');
-      }
-      this.setStructuredContent({
-        messages: consoleData.items,
-        pagination: consoleData.pagination,
-      });
     }
 
     // WebSocket connections list
@@ -666,42 +519,37 @@ export class McpResponse implements Response {
     };
   }
 
-  #formatConsoleData(data: ConsoleMessageData | undefined): string[] {
-    const response: string[] = [];
-    if (!data) {
-      return response;
-    }
-
-    response.push(formatConsoleEventVerbose(data));
-    return response;
-  }
-
   async #formatNetworkRequestData(
     context: McpContext,
     data: {
       requestBody?: string;
       responseBody?: string;
     },
+    debuggerPaused = false,
   ): Promise<string[]> {
     const response: string[] = [];
     const id = this.#attachedNetworkRequestId;
-    if (!id) {
+    if (id === undefined) {
       return response;
     }
 
     const httpRequest = context.getNetworkRequestById(id);
+    const statusText = await getStatusFromRequestAsync(
+      httpRequest,
+      debuggerPaused,
+    );
     this.setStructuredContent({
       request: {
         reqid: id,
         url: httpRequest.url(),
         method: httpRequest.method(),
         resourceType: httpRequest.resourceType(),
-        status: await getStatusFromRequestAsync(httpRequest),
+        status: statusText,
         pending: isRequestPending(httpRequest),
       },
     });
     response.push(`## Request ${httpRequest.url()}`);
-    response.push(`Status:  ${await getStatusFromRequestAsync(httpRequest)}`);
+    response.push(`Status:  ${statusText}`);
     response.push(`### Timing`);
     response.push(...getFormattedRequestTiming(httpRequest));
     response.push(`### Request Headers`);
@@ -740,7 +588,9 @@ export class McpResponse implements Response {
     if (isRequestPending(httpRequest)) {
       response.push(`### Pending Request`);
       response.push(
-        `${getPendingRequestStatus()} Resume execution with pause_or_resume(action="resume"), then retry if you need response data.`,
+        debuggerPaused
+          ? `${getPendingRequestStatus(true)} Resume execution with pause_or_resume(action="resume"), then retry if you need response data.`
+          : `${getPendingRequestStatus(false)} Response data is not available yet; retry later after the request completes, or export requestBody/queryParams now.`,
       );
     }
 
@@ -755,7 +605,11 @@ export class McpResponse implements Response {
       response.push(failure.errorText);
     }
 
-    const exportHints = await getNetworkRequestExportHints(httpRequest, id);
+    const exportHints = await getNetworkRequestExportHints(
+      httpRequest,
+      id,
+      debuggerPaused,
+    );
     if (exportHints.length) {
       response.push(`### Export hints`);
       for (const hint of exportHints) {
@@ -775,7 +629,7 @@ export class McpResponse implements Response {
       let indent = 0;
       for (const request of redirectChain.reverse()) {
         response.push(
-          `${'  '.repeat(indent)}${await getShortDescriptionForRequestAsync(request, context.getNetworkRequestStableId(request))}`,
+          `${'  '.repeat(indent)}${await getShortDescriptionForRequestAsync(request, context.getNetworkRequestStableId(request), false, false, '', debuggerPaused)}`,
         );
         indent++;
       }

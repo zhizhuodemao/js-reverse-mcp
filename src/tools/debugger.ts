@@ -234,6 +234,20 @@ export const getScriptSource = defineTool({
     readOnlyHint: true,
   },
   capabilities: ['debugger'],
+  outputSchema: createToolOutputSchema({
+    scriptId: zod.string(),
+    sourceType: zod.enum(['javascript', 'wasm']),
+    byteLength: zod.number().int().optional(),
+    startOffset: zod.number().int().optional(),
+    endOffset: zod.number().int().optional(),
+    startLine: zod.number().int().optional(),
+    endLine: zod.number().int().optional(),
+    totalLines: zod.number().int().optional(),
+    totalChars: zod.number().int().optional(),
+    lineOffset: zod.number().int().optional(),
+    source: zod.string().optional(),
+    truncated: zod.boolean().optional(),
+  }),
   schema: {
     url: zod
       .string()
@@ -250,6 +264,7 @@ export const getScriptSource = defineTool({
     startLine: zod
       .number()
       .int()
+      .min(1)
       .optional()
       .describe(
         'Inclusive 1-based start line, typically copied from search_in_sources or paused information. Use with endLine for normal multi-line source.',
@@ -257,6 +272,7 @@ export const getScriptSource = defineTool({
     endLine: zod
       .number()
       .int()
+      .min(1)
       .optional()
       .describe(
         'Inclusive 1-based end line for a bounded multi-line snippet. Omit both line bounds and use offset/length for a minified single-line bundle.',
@@ -264,6 +280,7 @@ export const getScriptSource = defineTool({
     offset: zod
       .number()
       .int()
+      .min(0)
       .optional()
       .describe(
         'Zero-based character offset into the original source. Use for a bounded read of minified single-line code when line ranges would be too large.',
@@ -271,6 +288,7 @@ export const getScriptSource = defineTool({
     length: zod
       .number()
       .int()
+      .positive()
       .optional()
       .default(1000)
       .describe(
@@ -357,6 +375,16 @@ export const getScriptSource = defineTool({
 
       // Line range mode (for normal files)
       if (startLine !== undefined || endLine !== undefined) {
+        if (
+          startLine !== undefined &&
+          endLine !== undefined &&
+          endLine < startLine
+        ) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            `endLine (${endLine}) must be greater than or equal to startLine (${startLine}).`,
+          );
+        }
         const lines = source.split('\n');
         const start = (startLine ?? 1) - 1; // Convert to 0-based
         const end = endLine ?? lines.length;
@@ -368,6 +396,7 @@ export const getScriptSource = defineTool({
           const lineOffset = lines
             .slice(0, start)
             .reduce((sum, l) => sum + l.length + 1, 0);
+          const preview = `${content.substring(0, 1000)}...`;
           response.appendResponseLine(
             `Selected lines ${start + 1}-${Math.min(end, lines.length)} of script ${scriptId} are too large (${content.length} chars). This file is likely minified.`,
           );
@@ -379,8 +408,19 @@ export const getScriptSource = defineTool({
           );
           response.appendResponseLine(`First 1000 characters:\n`);
           response.appendResponseLine('```javascript');
-          response.appendResponseLine(content.substring(0, 1000) + '...');
+          response.appendResponseLine(preview);
           response.appendResponseLine('```');
+          response.setStructuredContent({
+            scriptId,
+            sourceType: 'javascript',
+            startLine: start + 1,
+            endLine: Math.min(end, lines.length),
+            totalLines: lines.length,
+            totalChars: content.length,
+            lineOffset,
+            source: preview,
+            truncated: true,
+          });
           return;
         }
 
@@ -664,6 +704,7 @@ export const searchInSources = defineTool({
       const result = await debugger_.searchInScripts(query, {
         caseSensitive,
         isRegex,
+        urlFilter,
       });
 
       if (result.matches.length === 0) {
@@ -1049,6 +1090,7 @@ export const getRequestInitiator = defineTool({
     requestId: zod
       .number()
       .int()
+      .positive()
       .describe(
         'Numeric reqid returned by list_network_requests, not a raw CDP request ID. It survives navigation while retained, but becomes stale after FIFO eviction or clear_network_requests; list requests again if needed.',
       ),
@@ -1489,20 +1531,15 @@ export const setBreakpointOnText = defineTool({
     const {text, urlFilter, occurrence, condition} = request.params;
 
     try {
-      // Step 1: Search for the text in all scripts
+      // Step 1: Search for the text in matching scripts
       const searchResult = await debugger_.searchInScripts(text, {
         caseSensitive: true,
         isRegex: false,
+        urlFilter,
       });
 
-      if (searchResult.matches.length === 0) {
-        throw new ToolError(
-          'NOT_FOUND',
-          `"${text}" was not found in any loaded script.`,
-        );
-      }
-
-      // Apply URL filter if specified
+      // Apply URL filter defensively in case a custom/mocked searchInScripts
+      // ignores urlFilter.
       let matches = searchResult.matches;
       if (urlFilter) {
         const lowerFilter = urlFilter.toLowerCase();
@@ -1515,6 +1552,11 @@ export const setBreakpointOnText = defineTool({
             `"${text}" was not found in scripts matching "${urlFilter}".`,
           );
         }
+      } else if (matches.length === 0) {
+        throw new ToolError(
+          'NOT_FOUND',
+          `"${text}" was not found in any loaded script.`,
+        );
       }
 
       // Get the specified occurrence

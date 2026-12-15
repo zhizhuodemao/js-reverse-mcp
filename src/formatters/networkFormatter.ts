@@ -12,6 +12,7 @@ import {
 } from '../PageCollector.js';
 import type {CachedResponseBody} from '../PageCollector.js';
 import type {HTTPRequest, HTTPResponse} from '../third_party/index.js';
+import {ToolError} from '../ToolError.js';
 
 const BODY_CONTEXT_SIZE_LIMIT = 4096;
 const BODY_FETCH_TIMEOUT_MS = 5000;
@@ -154,12 +155,19 @@ export function isRequestPending(request: HTTPRequest): boolean {
   return !isAvailableTiming(request.timing().responseEnd);
 }
 
-export function getPendingRequestStatus(): string {
-  return '[pending: resume execution before reading response data]';
+export function getPendingRequestStatus(debuggerPaused = false): string {
+  return debuggerPaused
+    ? '[pending: execution paused; resume before reading response data]'
+    : '[pending: waiting for response]';
 }
 
-export function getPendingResponseError(part: NetworkExportPart): string {
-  return `Request is pending. Resume execution with pause_or_resume(action="resume"), then retry outputPart="${part}".`;
+export function getPendingResponseError(
+  part: NetworkExportPart,
+  debuggerPaused = false,
+): string {
+  return debuggerPaused
+    ? `Request is pending while execution is paused. Resume execution with pause_or_resume(action="resume"), then retry outputPart="${part}".`
+    : `Request is still pending; response data is not available yet. Retry outputPart="${part}" after the request finishes, or export requestBody/queryParams now.`;
 }
 
 export async function getResponseIfCompleted(
@@ -180,8 +188,9 @@ export function getShortDescriptionForRequest(
   request: HTTPRequest,
   id: number,
   selectedInDevToolsUI = false,
+  debuggerPaused = false,
 ): string {
-  return `reqid=${id} ${getFormattedRequestTimingBrief(request)} [${request.resourceType()}] ${request.method()} ${getUrlForList(request.url())} ${getStatusFromRequest(request)}${selectedInDevToolsUI ? ` [selected in the DevTools Network panel]` : ''}`;
+  return `reqid=${id} ${getFormattedRequestTimingBrief(request)} [${request.resourceType()}] ${request.method()} ${getUrlForList(request.url())} ${getStatusFromRequest(request, debuggerPaused)}${selectedInDevToolsUI ? ` [selected in the DevTools Network panel]` : ''}`;
 }
 
 export async function getShortDescriptionForRequestAsync(
@@ -190,12 +199,13 @@ export async function getShortDescriptionForRequestAsync(
   selectedInDevToolsUI = false,
   includeSetCookieMarker = false,
   extraMarker = '',
+  debuggerPaused = false,
 ): Promise<string> {
   if (!hasFinishedOrFailed(request)) {
-    return `reqid=${id} ${getFormattedRequestTimingBrief(request)} [${request.resourceType()}] ${request.method()} ${getUrlForList(request.url())} ${getPendingRequestStatus()}${extraMarker}${selectedInDevToolsUI ? ` [selected in the DevTools Network panel]` : ''}`;
+    return `reqid=${id} ${getFormattedRequestTimingBrief(request)} [${request.resourceType()}] ${request.method()} ${getUrlForList(request.url())} ${getPendingRequestStatus(debuggerPaused)}${extraMarker}${selectedInDevToolsUI ? ` [selected in the DevTools Network panel]` : ''}`;
   }
 
-  const status = await getStatusFromRequestAsync(request);
+  const status = await getStatusFromRequestAsync(request, debuggerPaused);
   const setCookieMarker = includeSetCookieMarker
     ? await getSetCookieListMarker(request)
     : '';
@@ -258,7 +268,10 @@ export function getFormattedRequestTiming(request: HTTPRequest): string[] {
   return lines;
 }
 
-export function getStatusFromRequest(request: HTTPRequest): string {
+export function getStatusFromRequest(
+  request: HTTPRequest,
+  debuggerPaused = false,
+): string {
   // In Playwright, request.response() is async, but we cache the failure info
   const failure = request.failure();
   if (failure) {
@@ -266,14 +279,15 @@ export function getStatusFromRequest(request: HTTPRequest): string {
   }
   // We can't synchronously get the response in Playwright.
   // Return pending for now - the detailed view will show the response.
-  return getPendingRequestStatus();
+  return getPendingRequestStatus(debuggerPaused);
 }
 
 export async function getStatusFromRequestAsync(
   request: HTTPRequest,
+  debuggerPaused = false,
 ): Promise<string> {
   if (isRequestPending(request)) {
-    return getPendingRequestStatus();
+    return getPendingRequestStatus(debuggerPaused);
   }
 
   const httpResponse = await getResponseIfCompleted(request);
@@ -288,7 +302,7 @@ export async function getStatusFromRequestAsync(
   } else if (failure) {
     status = `[failed - ${failure.errorText}]`;
   } else {
-    status = '[pending]';
+    status = getPendingRequestStatus(debuggerPaused);
   }
   return status;
 }
@@ -403,12 +417,17 @@ export async function getFormattedRequestBody(
 export async function exportNetworkRequestPart(
   httpRequest: HTTPRequest,
   part: NetworkExportPart,
+  options?: {debuggerPaused?: boolean},
 ): Promise<{data: Uint8Array; summary: string}> {
   if (
     isRequestPending(httpRequest) &&
     (part === 'responseHeaders' || part === 'responseBody' || part === 'all')
   ) {
-    throw new Error(getPendingResponseError(part));
+    throw new ToolError(
+      'PRECONDITION_FAILED',
+      getPendingResponseError(part, options?.debuggerPaused ?? false),
+      {retryable: true},
+    );
   }
 
   switch (part) {
@@ -500,6 +519,7 @@ export async function exportNetworkRequestPart(
 export async function getNetworkRequestExportHints(
   httpRequest: HTTPRequest,
   reqid: number,
+  debuggerPaused = false,
 ): Promise<string[]> {
   const hints: string[] = [];
   const url = httpRequest.url();
@@ -523,7 +543,9 @@ export async function getNetworkRequestExportHints(
 
   if (isRequestPending(httpRequest)) {
     hints.push(
-      'Request is pending. Resume execution with pause_or_resume(action="resume") before exporting responseHeaders, responseBody, or all.',
+      debuggerPaused
+        ? 'Request is pending while execution is paused. Resume execution with pause_or_resume(action="resume") before exporting responseHeaders, responseBody, or all.'
+        : 'Request is still pending; response data is not available yet. Retry later after it finishes to export responseHeaders, responseBody, or all.',
     );
     return [...new Set(hints)];
   }

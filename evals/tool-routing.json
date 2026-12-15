@@ -1,14 +1,7 @@
 {
   "version": 1,
-  "expectedToolCount": 24,
+  "expectedToolCount": 23,
   "cases": [
-    {
-      "id": "console-errors",
-      "category": "observability",
-      "prompt": "Show me only error and warning console messages from the current page load.",
-      "expectedTool": "list_console_messages",
-      "expectedArgs": {"types": ["error", "warn"]}
-    },
     {
       "id": "list-script-urls",
       "category": "scripts",

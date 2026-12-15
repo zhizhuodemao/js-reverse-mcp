@@ -2,7 +2,7 @@
 
 # Chrome DevTools MCP Tool Reference
 
-**Total: 24 tools.**
+**Total: 23 tools.**
 
 Every tool declares an MCP output schema. Successful calls and errors raised by
 tool handlers or runtime operations return `structuredContent` with a stable
@@ -22,9 +22,8 @@ content is kept for human-readable compatibility.
   - [`clear_network_requests`](#clear_network_requests)
   - [`get_websocket_messages`](#get_websocket_messages)
   - [`list_network_requests`](#list_network_requests)
-- **[Debugging](#debugging)** (4 tools)
+- **[Debugging](#debugging)** (3 tools)
   - [`evaluate_script`](#evaluate_script)
-  - [`list_console_messages`](#list_console_messages)
   - [`select_frame`](#select_frame)
   - [`take_screenshot`](#take_screenshot)
 - **[JS Reverse Engineering](#js-reverse-engineering)** (12 tools)
@@ -83,7 +82,7 @@ content is kept for human-readable compatibility.
 
 ### `select_page`
 
-**Description:** Lists or selects open browser pages. Use it without pageIdx to identify the active page or choose the correct tab before inspecting network traffic, scripts, frames, or console output; pass pageIdx to make one listed page the shared target for later tools. It does not navigate or create pages: use [`navigate_page`](#navigate_page) to change the selected page's URL and [`new_page`](#new_page) when a separate tab is required. listPageIdx only paginates the page listing and never changes selection.
+**Description:** Lists or selects open browser pages. Use it without pageIdx to identify the active page or choose the correct tab before inspecting network traffic, scripts, or frames; pass pageIdx to make one listed page the shared target for later tools. It does not navigate or create pages: use [`navigate_page`](#navigate_page) to change the selected page's URL and [`new_page`](#new_page) when a separate tab is required. listPageIdx only paginates the page listing and never changes selection.
 
 **Parameters:**
 
@@ -110,7 +109,7 @@ content is kept for human-readable compatibility.
 
 ### `clear_network_requests`
 
-**Description:** Discard captured HTTP(S) evidence for the currently selected page after confirm=true. Use this immediately before reproducing an action when a clean network capture window is needed; do not use it to reset login, cookies, cache, or other browser state. It irreversibly clears the in-memory request queue, cached response bodies, and initiator maps only. Browser cookies, HTTP cache, origin storage, console messages, and WebSocket connections/messages are unchanged; use [`clear_site_data`](#clear_site_data) for cookie and storage reset. New captures continue above the previous reqid high-water mark because reqids are never reused.
+**Description:** Discard captured HTTP(S) evidence for the currently selected page after confirm=true. Use this immediately before reproducing an action when a clean network capture window is needed; do not use it to reset login, cookies, cache, or other browser state. It irreversibly clears the in-memory request queue, cached response bodies, and initiator maps only. Browser cookies, HTTP cache, origin storage, and WebSocket connections/messages are unchanged; use [`clear_site_data`](#clear_site_data) for cookie and storage reset. New captures continue above the previous reqid high-water mark because reqids are never reused.
 
 **Parameters:**
 
@@ -133,7 +132,7 @@ content is kept for human-readable compatibility.
 - **pageSize** (integer) _(optional)_: Items per page: connections when wsid is omitted, frames in normal/group mode, or pattern groups when analyze=true. Defaults to 10.
 - **show_content** (boolean) _(optional)_: With wsid in normal or group frame-list mode, include payload previews up to 10,000 characters for frames on the current page. Leave false for compact metadata, or use frameIndex when one exact frame needs detailed inspection.
 - **urlFilter** (string) _(optional)_: In connection-list mode only (without wsid), return WebSocket URLs containing this substring. Use it to narrow by host, path, or query text.
-- **wsid** (number) _(optional)_: Select a WebSocket connection by the wsid returned from connection-list mode. Omit it to list captured connections before inspecting their frames.
+- **wsid** (integer) _(optional)_: Select a WebSocket connection by the wsid returned from connection-list mode. Omit it to list captured connections before inspecting their frames.
 
 ---
 
@@ -150,7 +149,7 @@ content is kept for human-readable compatibility.
 - **outputPart** (enum: "all", "responseHeaders", "responseBody", "requestBody", "queryParams") _(optional)_: Select what outputFile receives for the chosen reqid. Use "responseHeaders" for complete cookie attributes and repeated Set-Cookie headers, "responseBody" for raw response bytes, "requestBody" for captured request bytes, "queryParams" for parsed URL parameters, or "all" for a JSON bundle of metadata, headers, query parameters, and body content/metadata. Defaults to "all".
 - **pageIdx** (integer) _(optional)_: Zero-based page to return in request-list or cookie-flow mode. Omit it for the first page.
 - **pageSize** (integer) _(optional)_: Maximum requests or Set-Cookie updates per page in list or cookie-flow mode. Defaults to 20.
-- **reqid** (number) _(optional)_: Inspect one captured request by the reqid returned by request-list or cookie-flow mode. Omit it to list/filter requests or trace cookie setters. Add outputFile when exact, complete, or large data is needed.
+- **reqid** (integer) _(optional)_: Inspect one captured request by the reqid returned by request-list or cookie-flow mode. Omit it to list/filter requests or trace cookie setters. Add outputFile when exact, complete, or large data is needed.
 - **resourceTypes** (array) _(optional)_: Filter requests to only return requests of the specified resource types (xhr, fetch, document, script, ...). This is the resource category, NOT the HTTP verb — use methods for GET/POST filtering. When omitted or empty, returns all requests.
 - **urlFilter** (string) _(optional)_: Filter request-list results to URLs containing this substring. Use an endpoint path, host, query fragment, or other known URL text; combine with methods/resourceTypes to narrow an API flow.
 
@@ -171,20 +170,6 @@ content is kept for human-readable compatibility.
 - **localFilePath** (string) _(optional)_: Absolute path to one host file passed as localFile; the browser never reads the path directly. Running-page input is limited to 10 MiB, while paused call-frame input remains limited to 512 KiB. Relative paths, file:// URLs, globs, ~, and directories are rejected, access is subject to --allowedRoots, and file contents may expose sensitive host data.
 - **mainWorld** (boolean) _(optional)_: Running-page mode only: false uses the selected frame's isolated context; true uses that frame's page main world to access application-defined globals. When execution is paused, evaluation always targets frameIndex and this option is ignored.
 - **outputFile** (string) _(optional)_: Save the exact result locally instead of returning bounded inline content. JSON-serializable values are written as JSON text and ArrayBuffer/typed arrays as raw bytes; the returned filename is resolved and subject to --allowedRoots.
-
----
-
-### `list_console_messages`
-
-**Description:** Inspects console messages and uncaught page errors captured for the selected page. Use it to diagnose runtime failures, warnings, application logs, or values already emitted by page code; use [`search_in_sources`](#search_in_sources) for source text and [`list_network_requests`](#list_network_requests) for HTTP evidence instead. Without msgid it lists messages 20 per page by default, optionally filtered by type or retained navigation history. With msgid it returns one message by its stable ID for focused inspection. Capture begins when this MCP attaches and is not retroactive, so reload or reproduce code that logged before attachment.
-
-**Parameters:**
-
-- **includePreservedMessages** (boolean) _(optional)_: Include retained console messages from the last 3 navigations. Leave false when only the current page load is relevant.
-- **msgid** (number) _(optional)_: Stable message ID returned by list mode. Pass it to inspect one captured console message; omit it to list messages.
-- **pageIdx** (integer) _(optional)_: Page number to return (0-based). When omitted, returns the first page.
-- **pageSize** (integer) _(optional)_: Maximum number of messages to return. Defaults to 20.
-- **types** (array) _(optional)_: Console levels/types to include in list mode, such as error, warn, log, or trace. Values are OR-ed; omit or pass an empty array for all types.
 
 ---
 

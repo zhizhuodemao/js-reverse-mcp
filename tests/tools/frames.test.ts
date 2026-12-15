@@ -54,3 +54,30 @@ test('select_frame waits for frame debugger reinitialization', async () => {
     isMainFrame: false,
   });
 });
+
+test('select_frame returns structured pagination when no frames exist', async () => {
+  let structured: Record<string, unknown> = {};
+  await selectFrame.handler(
+    {params: {}},
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (value: Record<string, unknown>) => {
+        structured = value;
+      },
+    } as never,
+    {
+      getSelectedPage: () => ({frames: () => []}),
+      getSelectedFrame: () => undefined,
+    } as never,
+  );
+  assert.deepEqual(structured, {
+    frames: [],
+    pagination: {
+      pageIdx: 0,
+      pageSize: 20,
+      totalItems: 0,
+      totalPages: 1,
+      hasNextPage: false,
+    },
+  });
+});

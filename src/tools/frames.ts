@@ -94,6 +94,16 @@ export const selectFrame = defineTool({
       // List mode
       if (frames.length === 0) {
         response.appendResponseLine('No frames found.');
+        response.setStructuredContent({
+          frames: [],
+          pagination: {
+            pageIdx: 0,
+            pageSize: request.params.pageSize ?? 20,
+            totalItems: 0,
+            totalPages: 1,
+            hasNextPage: false,
+          },
+        });
         return;
       }
 
