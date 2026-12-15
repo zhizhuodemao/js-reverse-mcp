@@ -29,6 +29,7 @@ import {
 } from './third_party/index.js';
 import {ALL_TOOLS} from './tools/registry.js';
 import {
+  createStrictInputSchema,
   TOOL_OUTPUT_SCHEMA,
   type ToolDefinition,
 } from './tools/ToolDefinition.js';
@@ -132,7 +133,7 @@ function registerTool(tool: ToolDefinition): void {
     tool.name,
     {
       description: tool.description,
-      inputSchema: tool.schema,
+      inputSchema: createStrictInputSchema(tool.schema),
       outputSchema: tool.outputSchema ?? TOOL_OUTPUT_SCHEMA,
       annotations,
       _meta: {'io.github.zhizhuodemao/category': category},

@@ -388,6 +388,13 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       listed.tools.some(tool => tool.name === 'list_console_messages'),
       false,
     );
+    for (const tool of listed.tools) {
+      assert.equal(
+        tool.inputSchema.additionalProperties,
+        false,
+        `Expected strict additionalProperties=false for ${tool.name}`,
+      );
+    }
   });
 
   await test('network: pending slow request, completion, Set-Cookie provenance, export, and reqid=0 validation', async () => {
@@ -808,6 +815,26 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
 
     // Restore /a for subsequent page/frame/cookie tests.
     await callTool('navigate_page', {url: `${baseUrl}/a`});
+
+    // Strict input schema rejects misspelled and legacy parameters at the MCP
+    // boundary instead of silently stripping them.
+    const typoList = await callTool('list_network_requests', {
+      urlFIlter: 'novalue',
+    });
+    assert.equal(typoList.isError, true);
+    assert.match(typoList.text, /unrecognized|urlFIlter/i);
+
+    const legacyParamList = await callTool('list_network_requests', {
+      reqid: 999999,
+    });
+    assert.equal(legacyParamList.isError, true);
+    assert.match(legacyParamList.text, /unrecognized|reqid/i);
+
+    const extraZeroArg = await callTool('list_breakpoints', {
+      unexpected: true,
+    });
+    assert.equal(extraZeroArg.isError, true);
+    assert.match(extraZeroArg.text, /unrecognized|unexpected/i);
 
     // Strict parameter constraints reject invalid/conflicting combinations.
     assert.equal(

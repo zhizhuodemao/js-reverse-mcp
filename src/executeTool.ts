@@ -10,7 +10,7 @@ import {McpResponse} from './McpResponse.js';
 import type {Mutex} from './Mutex.js';
 import type {CallToolResult} from './third_party/index.js';
 import {runAbortableOperation} from './ToolCallRunner.js';
-import {normalizeToolError} from './ToolError.js';
+import {normalizeToolError, ToolError} from './ToolError.js';
 import type {NormalizeToolErrorOptions} from './ToolError.js';
 import type {Context, ToolDefinition} from './tools/ToolDefinition.js';
 
@@ -72,6 +72,18 @@ export async function executeTool(
   const defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
   const assertUrlAllowed = options.assertUrlAllowed ?? assertBrowserUrlAllowed;
   const log = options.log;
+
+  const allowedKeys = new Set(Object.keys(tool.schema));
+  const unknownKeys = Object.keys(params).filter(key => !allowedKeys.has(key));
+  if (unknownKeys.length > 0) {
+    return createErrorResult(
+      tool.name,
+      new ToolError(
+        'INVALID_ARGUMENT',
+        `Unrecognized parameter(s) for ${tool.name}: ${unknownKeys.join(', ')}.`,
+      ),
+    );
+  }
 
   let guard: InstanceType<typeof Mutex.Guard>;
   try {

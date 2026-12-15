@@ -56,6 +56,16 @@ export function createToolOutputSchema(dataSchema: zod.ZodRawShape) {
   };
 }
 
+/**
+ * Wraps a tool's raw parameter shape in a strict Zod object schema so unknown,
+ * misspelled, or legacy parameters are rejected instead of silently stripped.
+ */
+export function createStrictInputSchema<Schema extends zod.ZodRawShape>(
+  schema: Schema,
+) {
+  return zod.strictObject(schema);
+}
+
 export interface ToolDefinition<
   Schema extends zod.ZodRawShape = zod.ZodRawShape,
 > {

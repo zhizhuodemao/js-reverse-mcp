@@ -95,6 +95,39 @@ test('executeTool enforces URL guard, capabilities, handler, and post-URL guard 
   });
 });
 
+test('executeTool rejects unknown parameters instead of silently dropping them', async () => {
+  let ran = false;
+  const tool = createTool({
+    name: 'list_sample',
+    schema: {},
+    handler: async () => {
+      ran = true;
+    },
+  });
+
+  const result = await executeTool(
+    tool,
+    {urlFIlter: 'typo'},
+    {
+      mutex: new Mutex(),
+      getContext: async () => {
+        throw new Error('should not acquire context on invalid params');
+      },
+    },
+  );
+
+  assert.equal(ran, false);
+  assert.equal(result.isError, true);
+  assert.equal(
+    (result.structuredContent as {error: {code: string}}).error.code,
+    'INVALID_ARGUMENT',
+  );
+  assert.match(
+    (result.structuredContent as {error: {message: string}}).error.message,
+    /urlFIlter/,
+  );
+});
+
 test('executeTool skips selected-page URL guard for page recovery tools', async () => {
   const checkedUrls: string[] = [];
   const tool = createTool({
