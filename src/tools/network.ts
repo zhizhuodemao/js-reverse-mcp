@@ -5,6 +5,16 @@
  */
 
 import {
+  listNetworkRequestsView,
+  readNetworkRequestDetail,
+  traceSetCookieFlow,
+} from '../domains/network/networkQueries.js';
+import {
+  renderNetworkRequestDetail,
+  renderNetworkRequestList,
+  renderSetCookieFlow,
+} from '../domains/network/renderNetwork.js';
+import {
   type NetworkExportPart,
   exportNetworkRequestPart,
 } from '../formatters/networkFormatter.js';
@@ -156,6 +166,16 @@ export const listNetworkRequests = defineTool({
       );
     }
 
+    const readContext = {
+      getNetworkRequests: () => context.getNetworkRequests(),
+      getNetworkRequestById: (reqid: number) =>
+        context.getNetworkRequestById(reqid),
+      getNetworkRequestStableId: (
+        req: ReturnType<typeof context.getNetworkRequestById>,
+      ) => context.getNetworkRequestStableId(req),
+      isDebuggerPaused: () => context.debuggerContext.isPaused(),
+    };
+
     if (request.params.reqid !== undefined) {
       if (request.params.outputFile) {
         const networkRequest = context.getNetworkRequestById(
@@ -186,22 +206,53 @@ export const listNetworkRequests = defineTool({
         return;
       }
 
-      response.attachNetworkRequest(request.params.reqid);
+      const detail = await readNetworkRequestDetail(
+        readContext,
+        request.params.reqid,
+      );
+      const rendered = renderNetworkRequestDetail(detail);
+      for (const line of rendered.lines) {
+        response.appendResponseLine(line);
+      }
+      response.setStructuredContent(rendered.data);
       return;
     }
+
     const data = await context.getDevToolsData();
-    const reqid = data?.cdpRequestId
+    const networkRequestIdInDevToolsUI = data?.cdpRequestId
       ? context.resolveCdpRequestId(data.cdpRequestId)
       : undefined;
-    response.setIncludeNetworkRequests(true, {
-      pageSize: request.params.pageSize,
-      pageIdx: request.params.pageIdx,
+    const pagination =
+      request.params.pageSize !== undefined ||
+      request.params.pageIdx !== undefined
+        ? {
+            pageSize: request.params.pageSize,
+            pageIdx: request.params.pageIdx,
+          }
+        : undefined;
+    const filterOptions = {
       methods: request.params.methods,
       resourceTypes: request.params.resourceTypes,
       urlFilter: request.params.urlFilter,
-      cookieName: request.params.cookieName,
-      networkRequestIdInDevToolsUI: reqid,
-    });
+      pagination,
+      networkRequestIdInDevToolsUI,
+    };
+
+    const rendered = request.params.cookieName
+      ? renderSetCookieFlow(
+          await traceSetCookieFlow(
+            readContext,
+            request.params.cookieName,
+            filterOptions,
+          ),
+        )
+      : renderNetworkRequestList(
+          await listNetworkRequestsView(readContext, filterOptions),
+        );
+    for (const line of rendered.lines) {
+      response.appendResponseLine(line);
+    }
+    response.setStructuredContent(rendered.data);
   },
 });
 

@@ -282,29 +282,39 @@ export function getStatusFromRequest(
   return getPendingRequestStatus(debuggerPaused);
 }
 
+export function formatStatusFromObservedState(options: {
+  httpResponse: HTTPResponse | null;
+  failure: {errorText: string} | null;
+  pending: boolean;
+  debuggerPaused?: boolean;
+}): string {
+  if (options.pending) {
+    return getPendingRequestStatus(options.debuggerPaused ?? false);
+  }
+  if (options.httpResponse) {
+    const responseStatus = options.httpResponse.status();
+    return responseStatus >= 200 && responseStatus <= 299
+      ? `[success - ${responseStatus}]`
+      : `[failed - ${responseStatus}]`;
+  }
+  if (options.failure) {
+    return `[failed - ${options.failure.errorText}]`;
+  }
+  return getPendingRequestStatus(options.debuggerPaused ?? false);
+}
+
 export async function getStatusFromRequestAsync(
   request: HTTPRequest,
   debuggerPaused = false,
 ): Promise<string> {
-  if (isRequestPending(request)) {
-    return getPendingRequestStatus(debuggerPaused);
-  }
-
-  const httpResponse = await getResponseIfCompleted(request);
-  const failure = request.failure();
-  let status: string;
-  if (httpResponse) {
-    const responseStatus = httpResponse.status();
-    status =
-      responseStatus >= 200 && responseStatus <= 299
-        ? `[success - ${responseStatus}]`
-        : `[failed - ${responseStatus}]`;
-  } else if (failure) {
-    status = `[failed - ${failure.errorText}]`;
-  } else {
-    status = getPendingRequestStatus(debuggerPaused);
-  }
-  return status;
+  const pending = isRequestPending(request);
+  const httpResponse = pending ? null : await getResponseIfCompleted(request);
+  return formatStatusFromObservedState({
+    httpResponse,
+    failure: request.failure(),
+    pending,
+    debuggerPaused,
+  });
 }
 
 export async function requestHasSetCookie(
@@ -516,15 +526,26 @@ export async function exportNetworkRequestPart(
   }
 }
 
-export async function getNetworkRequestExportHints(
-  httpRequest: HTTPRequest,
-  reqid: number,
-  debuggerPaused = false,
-): Promise<string[]> {
+export interface NetworkExportHintsSnapshot {
+  reqid: number;
+  url: string;
+  requestBodyByteLength: number;
+  pending: boolean;
+  debuggerPaused: boolean;
+  requestHeaders: HeaderEntry[];
+  hasResponse: boolean;
+  responseHeadersWithoutSetCookie: HeaderEntry[];
+  setCookieHeaders: string[];
+  contentType?: string;
+  responseBodySize: number;
+}
+
+export function computeNetworkRequestExportHintsFromSnapshot(
+  snapshot: NetworkExportHintsSnapshot,
+): string[] {
   const hints: string[] = [];
-  const url = httpRequest.url();
+  const {reqid, url} = snapshot;
   const query = parseQueryPayload(url);
-  const requestBody = getRequestBodyBuffer(httpRequest);
 
   if (
     url.length > LONG_URL_LIMIT ||
@@ -535,76 +556,106 @@ export async function getNetworkRequestExportHints(
     );
   }
 
-  if (requestBody && requestBody.length > BODY_CONTEXT_SIZE_LIMIT) {
+  if (snapshot.requestBodyByteLength > BODY_CONTEXT_SIZE_LIMIT) {
     hints.push(
-      `Request body is ${requestBody.length} bytes. For exact request bytes, re-run with outputPart="requestBody" and outputFile="network-req-${reqid}-request-body.bin".`,
+      `Request body is ${snapshot.requestBodyByteLength} bytes. For exact request bytes, re-run with outputPart="requestBody" and outputFile="network-req-${reqid}-request-body.bin".`,
     );
   }
 
-  if (isRequestPending(httpRequest)) {
+  if (snapshot.pending) {
     hints.push(
-      debuggerPaused
+      snapshot.debuggerPaused
         ? 'Request is pending while execution is paused. Resume execution with pause_or_resume(action="resume") before exporting responseHeaders, responseBody, or all.'
         : 'Request is still pending; response data is not available yet. Retry later after it finishes to export responseHeaders, responseBody, or all.',
     );
     return [...new Set(hints)];
   }
 
-  const requestHeaders = await getRequestHeadersArray(httpRequest).catch(
-    () => [],
-  );
-  if (headersContainSensitiveValues(requestHeaders)) {
+  if (headersContainSensitiveValues(snapshot.requestHeaders)) {
     hints.push(
       `Sensitive request header values are redacted inline. For exact request headers, re-run with outputPart="all" and outputFile="network-req-${reqid}.json".`,
     );
   }
-  if (headersWillBeTruncated(requestHeaders)) {
+  if (headersWillBeTruncated(snapshot.requestHeaders)) {
     hints.push(
       `Request headers are truncated inline. For exact request headers, re-run with outputPart="all" and outputFile="network-req-${reqid}.json".`,
     );
   }
 
-  const httpResponse = await getResponseIfCompleted(httpRequest);
-  if (httpResponse) {
-    const headers = httpResponse.headers();
-    const responseHeadersArray = await getResponseHeadersArray(httpResponse);
-    const setCookieHeaders = getSetCookieHeaders(responseHeadersArray);
-    const responseHeadersWithoutSetCookie =
-      getHeadersExcludingSetCookie(responseHeadersArray);
-    const contentType = getHeaderValue(headers, 'content-type');
-    const sizes = await httpRequest.sizes().catch(() => undefined);
-    const responseBodySize = sizes?.responseBodySize ?? 0;
-
-    if (headersContainSensitiveValues(responseHeadersWithoutSetCookie)) {
+  if (snapshot.hasResponse) {
+    if (
+      headersContainSensitiveValues(snapshot.responseHeadersWithoutSetCookie)
+    ) {
       hints.push(
         `Sensitive response header values are redacted inline. For exact response headers, re-run with outputPart="responseHeaders" and outputFile="network-req-${reqid}-response-headers.json".`,
       );
     }
 
-    if (headersWillBeTruncated(responseHeadersWithoutSetCookie)) {
+    if (headersWillBeTruncated(snapshot.responseHeadersWithoutSetCookie)) {
       hints.push(
         `Response headers are truncated inline. For exact response headers, re-run with outputPart="responseHeaders" and outputFile="network-req-${reqid}-response-headers.json".`,
       );
     }
 
-    if (setCookieValuesWillBeOmitted(setCookieHeaders)) {
+    if (setCookieValuesWillBeOmitted(snapshot.setCookieHeaders)) {
       hints.push(
         `Some Set-Cookie values are omitted inline because they exceed ${SET_COOKIE_VALUE_INLINE_LIMIT} chars. For exact Set-Cookie values, re-run with outputPart="responseHeaders" and outputFile="network-req-${reqid}-response-headers.json".`,
       );
     }
 
-    if (isLikelyBinaryContentType(contentType)) {
+    if (
+      snapshot.contentType &&
+      isLikelyBinaryContentType(snapshot.contentType)
+    ) {
       hints.push(
-        `Response content-type "${contentType}" looks binary. For exact response bytes, re-run with outputPart="responseBody" and outputFile="network-req-${reqid}-response.bin".`,
+        `Response content-type "${snapshot.contentType}" looks binary. For exact response bytes, re-run with outputPart="responseBody" and outputFile="network-req-${reqid}-response.bin".`,
       );
-    } else if (responseBodySize > BODY_CONTEXT_SIZE_LIMIT) {
+    } else if (snapshot.responseBodySize > BODY_CONTEXT_SIZE_LIMIT) {
       hints.push(
-        `Response body is ${responseBodySize} bytes. Inline output is only a preview; re-run with outputPart="responseBody" and outputFile="network-req-${reqid}-response.bin" for the full body.`,
+        `Response body is ${snapshot.responseBodySize} bytes. Inline output is only a preview; re-run with outputPart="responseBody" and outputFile="network-req-${reqid}-response.bin" for the full body.`,
       );
     }
   }
 
   return [...new Set(hints)];
+}
+
+export async function getNetworkRequestExportHints(
+  httpRequest: HTTPRequest,
+  reqid: number,
+  debuggerPaused = false,
+): Promise<string[]> {
+  const pending = isRequestPending(httpRequest);
+  const requestBody = getRequestBodyBuffer(httpRequest);
+  const requestHeaders = pending
+    ? []
+    : await getRequestHeadersArray(httpRequest).catch(() => []);
+  const httpResponse = pending
+    ? null
+    : await getResponseIfCompleted(httpRequest);
+  const responseHeadersArray = httpResponse
+    ? await getResponseHeadersArray(httpResponse)
+    : [];
+  const sizes = httpResponse
+    ? await httpRequest.sizes().catch(() => undefined)
+    : undefined;
+
+  return computeNetworkRequestExportHintsFromSnapshot({
+    reqid,
+    url: httpRequest.url(),
+    requestBodyByteLength: requestBody?.length ?? 0,
+    pending,
+    debuggerPaused,
+    requestHeaders,
+    hasResponse: Boolean(httpResponse),
+    responseHeadersWithoutSetCookie:
+      getHeadersExcludingSetCookie(responseHeadersArray),
+    setCookieHeaders: getSetCookieHeaders(responseHeadersArray),
+    contentType: httpResponse
+      ? getHeaderValue(httpResponse.headers(), 'content-type')
+      : undefined,
+    responseBodySize: sizes?.responseBodySize ?? 0,
+  });
 }
 
 function getSizeLimitedString(text: string, sizeLimit: number) {

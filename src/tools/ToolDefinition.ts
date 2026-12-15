@@ -106,18 +106,7 @@ export interface Response {
   appendResponseLine(value: string): void;
   setStructuredContent(value: Record<string, unknown>): void;
   setIncludePages(value: boolean, options?: PaginationOptions): void;
-  setIncludeNetworkRequests(
-    value: boolean,
-    options?: PaginationOptions & {
-      methods?: string[];
-      resourceTypes?: string[];
-      urlFilter?: string;
-      cookieName?: string;
-      networkRequestIdInDevToolsUI?: number;
-    },
-  ): void;
   attachImage(value: ImageContentData): void;
-  attachNetworkRequest(reqid: number): void;
   // WebSocket methods
   setIncludeWebSocketConnections(
     value: boolean,
@@ -170,6 +159,14 @@ export type Context = Readonly<{
    * Get the initiator by request ID.
    */
   getRequestInitiatorById(requestId: number): RequestInitiator | undefined;
+  /**
+   * Get captured network requests for the selected page.
+   */
+  getNetworkRequests(): HTTPRequest[];
+  /**
+   * Get stable ID for a captured network request.
+   */
+  getNetworkRequestStableId(request: HTTPRequest): number;
   /**
    * Get network request by ID.
    */
