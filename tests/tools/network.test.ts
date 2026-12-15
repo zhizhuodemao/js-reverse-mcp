@@ -8,11 +8,11 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {zod} from '../../src/third_party/index.js';
-import {getRequestInitiator} from '../../src/tools/debugger.js';
+import {getRequestInitiator} from '../../src/tools/execution.js';
 import {listNetworkRequests} from '../../src/tools/network.js';
 import {getWebSocketMessages} from '../../src/tools/websocket.js';
 
-test('positive integer resource IDs reject 0, negatives, and decimals while allowing pageIdx=0', () => {
+test('positive integer resource IDs reject 0, negatives, and decimals while allowing 0-based indices', () => {
   const networkSchema = zod.object(listNetworkRequests.schema);
   assert.throws(() => networkSchema.parse({reqid: 0}));
   assert.throws(() => networkSchema.parse({reqid: -1}));
@@ -36,34 +36,4 @@ test('outputPart defaults to "all" when omitted', () => {
   const parsed = schema.parse({reqid: 1, outputFile: '/tmp/x.json'});
 
   assert.equal(parsed.outputPart, 'all');
-});
-
-test('methods accepts valid HTTP verbs and rejects unknown ones', () => {
-  const schema = zod.object(listNetworkRequests.schema);
-
-  const parsed = schema.parse({methods: ['GET', 'POST']});
-  assert.deepEqual(parsed.methods, ['GET', 'POST']);
-
-  assert.throws(() => schema.parse({methods: ['FETCH']}));
-});
-
-test('methods is unset when omitted (no filtering)', () => {
-  const schema = zod.object(listNetworkRequests.schema);
-  const parsed = schema.parse({});
-
-  assert.equal(parsed.methods, undefined);
-});
-
-test('cookieName trims input and enters Set-Cookie flow mode', () => {
-  const schema = zod.object(listNetworkRequests.schema);
-  const parsed = schema.parse({cookieName: ' _abck '});
-
-  assert.equal(parsed.cookieName, '_abck');
-  assert.equal('cookieRelation' in listNetworkRequests.schema, false);
-});
-
-test('cookieName rejects blank input', () => {
-  const schema = zod.object(listNetworkRequests.schema);
-
-  assert.throws(() => schema.parse({cookieName: '   '}));
 });

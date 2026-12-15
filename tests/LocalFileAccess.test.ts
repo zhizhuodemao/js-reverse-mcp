@@ -135,3 +135,33 @@ test('allowed roots disable browser file and view-source:file pages', async () =
     await fs.rm(root, {recursive: true, force: true});
   }
 });
+
+test('saveFile refuses silent overwrite and enforces 0600 permissions', async () => {
+  configureAllowedRoots();
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-safe-write-'));
+  const filename = path.join(directory, 'result.txt');
+  await fs.writeFile(filename, 'original');
+  const context = {logger: () => undefined} as unknown as McpContext;
+
+  try {
+    await assert.rejects(
+      McpContext.prototype.saveFile.call(
+        context,
+        new TextEncoder().encode('replacement'),
+        filename,
+      ),
+      (error: unknown) =>
+        error instanceof ToolError && error.code === 'CONFIRMATION_REQUIRED',
+    );
+    await McpContext.prototype.saveFile.call(
+      context,
+      new TextEncoder().encode('replacement'),
+      filename,
+      {confirmOverwrite: true},
+    );
+    assert.equal(await fs.readFile(filename, 'utf8'), 'replacement');
+    assert.equal((await fs.stat(filename)).mode & 0o777, 0o600);
+  } finally {
+    await fs.rm(directory, {recursive: true, force: true});
+  }
+});

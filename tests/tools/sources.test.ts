@@ -1,0 +1,124 @@
+/**
+ * @license
+ * Copyright 2026
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+
+import {zod} from '../../src/third_party/index.js';
+import {ToolError} from '../../src/ToolError.js';
+import {getScriptSource, searchInSources} from '../../src/tools/sources.js';
+
+test('search_in_sources centers structured previews around matches in minified lines', async () => {
+  const params = zod.object(searchInSources.schema).parse({
+    query: 'needle-token',
+  });
+  const structured: Record<string, unknown> = {};
+  await searchInSources.handler(
+    {params},
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (value: Record<string, unknown>) =>
+        Object.assign(structured, value),
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        searchInScripts: async () => ({
+          query: 'needle-token',
+          matches: [
+            {
+              scriptId: 'minified-1',
+              url: 'https://example.test/app.min.js',
+              lineNumber: 0,
+              lineContent: `${'x'.repeat(500)}needle-token${'y'.repeat(500)}`,
+            },
+          ],
+        }),
+      },
+    } as never,
+  );
+
+  const [match] = structured.matches as Array<{lineContent: string}>;
+  assert.match(match.lineContent, /needle-token/);
+  assert.ok(match.lineContent.length <= params.maxLineLength + 6);
+});
+
+test('get_script_source populates structured preview metadata on the 1000/1001-char line boundary', async () => {
+  const exact1000 = `//${'a'.repeat(998)}`;
+  const exact1001 = `//${'b'.repeat(999)}`;
+
+  const runRead = async (source: string) => {
+    const structured: Record<string, unknown> = {};
+    await getScriptSource.handler(
+      {
+        params: zod.object(getScriptSource.schema).parse({
+          scriptId: 's-1',
+          startLine: 1,
+          endLine: 1,
+        }),
+      },
+      {
+        appendResponseLine: () => undefined,
+        setStructuredContent: (value: Record<string, unknown>) =>
+          Object.assign(structured, value),
+      } as never,
+      {
+        debuggerContext: {
+          isEnabled: () => true,
+          getScriptSource: async () => ({scriptSource: source}),
+        },
+      } as never,
+    );
+    return structured;
+  };
+
+  const full = await runRead(exact1000);
+  assert.equal(full.source, exact1000);
+  assert.equal(full.truncated, undefined);
+
+  const truncated = await runRead(exact1001);
+  assert.deepEqual(truncated, {
+    scriptId: 's-1',
+    sourceType: 'javascript',
+    startLine: 1,
+    endLine: 1,
+    totalLines: 1,
+    totalChars: 1001,
+    lineOffset: 0,
+    source: `${exact1001.substring(0, 1000)}...`,
+    truncated: true,
+  });
+});
+
+test('get_script_source rejects invalid line, offset, and length bounds', async () => {
+  const schema = zod.object(getScriptSource.schema);
+  assert.throws(() => schema.parse({scriptId: '1', startLine: 0}));
+  assert.throws(() => schema.parse({scriptId: '1', endLine: 0}));
+  assert.throws(() => schema.parse({scriptId: '1', offset: -1}));
+  assert.throws(() => schema.parse({scriptId: '1', offset: 0, length: 0}));
+  assert.throws(() => schema.parse({scriptId: '1', offset: 20, length: -10}));
+  assert.equal(schema.parse({scriptId: '1', offset: 0}).offset, 0);
+
+  await assert.rejects(
+    getScriptSource.handler(
+      {
+        params: schema.parse({scriptId: '1', startLine: 5, endLine: 2}),
+      },
+      {
+        appendResponseLine: () => undefined,
+        setStructuredContent: () => undefined,
+      } as never,
+      {
+        debuggerContext: {
+          isEnabled: () => true,
+          getScriptSource: async () => ({scriptSource: 'a\nb\nc\nd\ne\n'}),
+        },
+      } as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+  );
+});

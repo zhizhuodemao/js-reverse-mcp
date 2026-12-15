@@ -170,7 +170,8 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
             ],
           });
           res.end(`<!doctype html><html><head><title>Page A</title></head><body>
-            <button id="act-btn" onclick="window.__clicked=(window.__clicked||0)+1;document.getElementById('out').textContent='clicked:'+window.__clicked">Run</button>
+            <button id="act-btn" class="dup-btn" onclick="window.__clicked=(window.__clicked||0)+1;document.getElementById('out').textContent='clicked:'+window.__clicked">Run</button>
+            <button id="act-btn-2" class="dup-btn">Run 2</button>
             <div id="out">idle</div>
             <iframe name="child-frame" src="/frame"></iframe>
             <script src="/bundle.js"></script>
@@ -579,12 +580,19 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
   });
 
   await test('pages, frames, click_element, screenshot, and clear_site_data', async () => {
-    // Click requires confirmation.
+    // Click requires confirmation and refuses to guess among multiple matches.
     const unconfirmed = await callTool('click_element', {
       selector: '#act-btn',
     });
     assert.equal(unconfirmed.isError, true);
     assert.equal(unconfirmed.structured?.error?.code, 'CONFIRMATION_REQUIRED');
+
+    const ambiguous = await callTool('click_element', {
+      selector: '.dup-btn',
+      confirm: true,
+    });
+    assert.equal(ambiguous.isError, true);
+    assert.equal(ambiguous.structured?.error?.code, 'CONFLICT');
 
     const clicked = await callTool('click_element', {
       selector: '#act-btn',
