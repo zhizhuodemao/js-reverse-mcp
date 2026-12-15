@@ -172,6 +172,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
           res.end(`<!doctype html><html><head><title>Page A</title></head><body>
             <button id="act-btn" class="dup-btn" onclick="window.__clicked=(window.__clicked||0)+1;document.getElementById('out').textContent='clicked:'+window.__clicked">Run</button>
             <button id="act-btn-2" class="dup-btn">Run 2</button>
+            <input id="search-input" type="text" value="init" oninput="window.__inputLog=(window.__inputLog||[]);window.__inputLog.push({v:this.value,trusted:event.isTrusted})" onkeydown="window.__keyLog=(window.__keyLog||[]);window.__keyLog.push({k:event.key,trusted:event.isTrusted})">
             <div id="out">idle</div>
             <iframe name="child-frame" src="/frame"></iframe>
             <script src="/bundle.js"></script>
@@ -348,9 +349,9 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     }
   });
 
-  await test('exposes exactly 32 orthogonal tools without list_console_messages', async () => {
+  await test('exposes exactly 34 orthogonal tools without list_console_messages', async () => {
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 32);
+    assert.equal(listed.tools.length, 34);
     assert.equal(
       listed.tools.some(tool => tool.name === 'list_console_messages'),
       false,
@@ -763,6 +764,54 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       function: '() => document.getElementById("out")?.textContent',
     });
     assert.match(outText.text, /clicked:1/);
+
+    // Real CDP fill_element (replace + append) and press_key (with/without selector) with isTrusted=true.
+    const filled = await callTool('fill_element', {
+      selector: '#search-input',
+      value: 'hello',
+    });
+    assert.equal(filled.isError, false);
+    assert.equal(filled.structured?.data?.charLength, 5);
+    assert.equal(filled.structured?.data?.cleared, true);
+
+    const appended = await callTool('fill_element', {
+      selector: '#search-input',
+      value: '-world',
+      clear: false,
+    });
+    assert.equal(appended.isError, false);
+    assert.equal(appended.structured?.data?.cleared, false);
+
+    const enterPressed = await callTool('press_key', {
+      selector: '#search-input',
+      key: 'Enter',
+    });
+    assert.equal(enterPressed.isError, false);
+
+    const escPressed = await callTool('press_key', {key: 'Escape'});
+    assert.equal(escPressed.isError, false);
+
+    assert.equal(
+      (await callTool('press_key', {key: 'Enter', index: 0})).structured?.error
+        ?.code,
+      'INVALID_ARGUMENT',
+    );
+
+    const inputVerify = await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => ({ val: document.getElementById("search-input").value, inputTrusted: (window.__inputLog||[]).every(e => e.trusted) && (window.__inputLog||[]).length >= 2, keys: (window.__keyLog||[]).filter(e => e.k === "Enter" || e.k === "Escape") })',
+    });
+    assert.equal(inputVerify.isError, false);
+    const verified = inputVerify.structured?.data?.value as {
+      val: string;
+      inputTrusted: boolean;
+      keys: Array<{k: string; trusted: boolean}>;
+    };
+    assert.equal(verified.val, 'hello-world');
+    assert.equal(verified.inputTrusted, true);
+    assert.ok(verified.keys.some(e => e.k === 'Enter' && e.trusted));
+    assert.ok(verified.keys.some(e => e.k === 'Escape' && e.trusted));
 
     // Frame listing and switching.
     const frames = await callTool('list_frames', {});

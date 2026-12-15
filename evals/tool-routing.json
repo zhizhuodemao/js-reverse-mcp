@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "expectedToolCount": 32,
+  "expectedToolCount": 34,
   "cases": [
     {
       "id": "list-script-urls",
@@ -278,6 +278,20 @@
       "prompt": "Remove the registered pre-load init script with id 3 from the selected page.",
       "expectedTool": "remove_init_script",
       "expectedArgs": {"id": "3"}
+    },
+    {
+      "id": "fill-search-input",
+      "category": "destructive_actions",
+      "prompt": "Fill the visible input matching input#search-box with the text token-test using real CDP input events.",
+      "expectedTool": "fill_element",
+      "expectedArgs": {"selector": "input#search-box", "value": "token-test"}
+    },
+    {
+      "id": "press-enter-key",
+      "category": "destructive_actions",
+      "prompt": "Press Enter on the visible element matching input#search-box to submit the form.",
+      "expectedTool": "press_key",
+      "expectedArgs": {"selector": "input#search-box", "key": "Enter"}
     }
   ]
 }

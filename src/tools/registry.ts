@@ -22,7 +22,7 @@ import {
   listInitScripts,
   removeInitScript,
 } from './initScripts.js';
-import {clickElement} from './interaction.js';
+import {clickElement, fillElement, pressKey} from './interaction.js';
 import {
   clearNetworkRequests,
   getNetworkRequest,
@@ -69,6 +69,8 @@ export const ALL_TOOLS: readonly ToolDefinition[] = createToolRegistry([
   listFrames,
   selectFrame,
   clickElement,
+  fillElement,
+  pressKey,
   screenshot,
   // Browser state
   listCookies,

@@ -38,7 +38,7 @@ src/main.ts                 CLI parsing, MCP server wiring, graceful shutdown
   ▼
 src/executeTool.ts          Single execution pipeline: Mutex -> URL guard -> lazy capabilities -> handler -> error normalization
   │
-  ├── src/tools/registry.ts Explicit tool manifest (32 orthogonal tools)
+  ├── src/tools/registry.ts Explicit tool manifest (34 orthogonal tools)
   ├── src/tools/*.ts        Parameter validation, orchestration, response assembly
   ├── src/domains/*         Pure queries, codecs, traffic analysis, and renderers (transport-free)
   └── src/McpResponse.ts    Pure response envelope (text / image / structuredContent)

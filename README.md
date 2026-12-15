@@ -143,20 +143,22 @@ npm run build
 
 **何时开 `--cloak`**：只在以上还不够、被站点指纹拦截时才用。详见 [docs/cloak.md](docs/cloak.md)。
 
-## 工具列表（32 个）
+## 工具列表（34 个）
 
 ### 页面与导航
 
-| 工具              | 描述                                           |
-| ----------------- | ---------------------------------------------- |
-| `list_pages`      | 列出打开的页面及其快照索引（只读）             |
-| `select_page`     | 按索引选择活动页面作为后续工具的目标           |
-| `new_page`        | 创建新页面（或复用 `about:blank`）并导航       |
-| `navigate_page`   | 在当前页面导航、后退、前进或刷新               |
-| `list_frames`     | 列出当前页面所有 frame/iframe 及其索引（只读） |
-| `select_frame`    | 按索引选择当前页面中的执行 frame               |
-| `click_element`   | 严格匹配并派发真实 CDP 点击到单个可见元素      |
-| `take_screenshot` | 截取视口或整页截图（内联返回或落盘）           |
+| 工具              | 描述                                            |
+| ----------------- | ----------------------------------------------- |
+| `list_pages`      | 列出打开的页面及其快照索引（只读）              |
+| `select_page`     | 按索引选择活动页面作为后续工具的目标            |
+| `new_page`        | 创建新页面（或复用 `about:blank`）并导航        |
+| `navigate_page`   | 在当前页面导航、后退、前进或刷新                |
+| `list_frames`     | 列出当前页面所有 frame/iframe 及其索引（只读）  |
+| `select_frame`    | 按索引选择当前页面中的执行 frame                |
+| `click_element`   | 严格匹配并派发真实 CDP 点击到单个可见元素       |
+| `fill_element`    | 严格匹配并向单个可见可编辑元素派发真实 CDP 输入 |
+| `press_key`       | 向当前焦点或单个可见元素派发真实 CDP 按键       |
+| `take_screenshot` | 截取视口或整页截图（内联返回或落盘）            |
 
 ### 脚本分析
 
@@ -335,7 +337,7 @@ CLI 保持精简，所有 flag 都是可选项。**99% 场景默认即可**。�
 
 ## Agent 路由评测（维护者）
 
-`npm run eval:routing:validate` 会离线校验实际 MCP `tools/list`、server instructions 与 `evals/tool-routing.json` 的 35 条工具选择契约；该命令不会访问模型端点，并已纳入 presubmit。
+`npm run eval:routing:validate` 会离线校验实际 MCP `tools/list`、server instructions 与 `evals/tool-routing.json` 的 37 条工具选择契约；该命令不会访问模型端点，并已纳入 presubmit。
 
 真实模型评测是显式 opt-in，会逐条调用 OpenAI-compatible Chat Completions 端点并可能产生费用：
 

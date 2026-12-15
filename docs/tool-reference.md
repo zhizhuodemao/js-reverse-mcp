@@ -2,7 +2,7 @@
 
 # Chrome DevTools MCP Tool Reference
 
-**Total: 32 tools.**
+**Total: 34 tools.**
 
 Every tool declares an MCP output schema. Successful calls and errors raised by
 tool handlers or runtime operations return `structuredContent` with a stable
@@ -11,11 +11,13 @@ envelope: `ok`, `tool`, `summary`, optional machine-readable `data`, and an
 input validation errors use the standard MCP/JSON-RPC error response. Text
 content is kept for human-readable compatibility.
 
-- **[Navigation automation](#navigation-automation)** (5 tools)
+- **[Navigation automation](#navigation-automation)** (7 tools)
   - [`click_element`](#click_element)
+  - [`fill_element`](#fill_element)
   - [`list_pages`](#list_pages)
   - [`navigate_page`](#navigate_page)
   - [`new_page`](#new_page)
+  - [`press_key`](#press_key)
   - [`select_page`](#select_page)
 - **[Browser state](#browser-state)** (2 tools)
   - [`clear_site_data`](#clear_site_data)
@@ -57,11 +59,25 @@ content is kept for human-readable compatibility.
 
 **Parameters:**
 
-- **button** (enum: "left", "middle", "right") _(optional)_: Mouse button. Defaults to left.
-- **index** (integer) _(optional)_: Explicit zero-based match index. Required when the selector matches more than one element.
+- **button** (enum: "left", "middle", "right") _(optional)_: Mouse button (default: "left").
+- **index** (integer) _(optional)_: Zero-based match index. Required when selector matches more than one element.
 - **modifiers** (array) _(optional)_: Optional keyboard modifiers held during the click.
-- **selector** (string) **(required)**: CSS selector evaluated only in the currently selected frame. Use [`select_frame`](#select_frame) first when the target is inside an iframe.
+- **selector** (string) **(required)**: CSS selector evaluated in the selected frame.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
+
+---
+
+### `fill_element`
+
+**Description:** Focuses one visible editable element in the selected frame and inputs text via real CDP events (isTrusted=true). Replaces existing value by default (clear=true); clear=false appends keystrokes without clearing and requires a non-empty value. Fails with CONFLICT on multiple matches unless index is set, or PRECONDITION_FAILED if not visible or not editable.
+
+**Parameters:**
+
+- **clear** (boolean) _(optional)_: Replace existing value when true (default); append keystrokes when false.
+- **index** (integer) _(optional)_: Zero-based match index. Required when selector matches more than one element.
+- **selector** (string) **(required)**: CSS selector evaluated in the selected frame.
+- **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
+- **value** (string) **(required)**: Text to input. Empty string is valid only when clear=true (clears the field).
 
 ---
 
@@ -98,6 +114,19 @@ content is kept for human-readable compatibility.
 - **referer** (string) _(optional)_: Optional Referer header value sent with the navigation request. Omit to send no spoofed Referer.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 - **url** (string) **(required)**: Absolute URL to load.
+
+---
+
+### `press_key`
+
+**Description:** Dispatches one real CDP keyboard press (isTrusted=true), such as Enter, Escape, Tab, or Control+A. When selector is provided, verifies and focuses that single visible element in the selected frame first; when omitted, dispatches to the currently focused element on the selected page. index is invalid without selector.
+
+**Parameters:**
+
+- **index** (integer) _(optional)_: Zero-based match index for selector. Invalid unless selector is provided.
+- **key** (string) **(required)**: Key or shortcut chord (e.g. "Enter", "Escape", "Tab", "Backspace", "ArrowDown", "Control+A").
+- **selector** (string) _(optional)_: Optional CSS selector in the selected frame to verify and focus before pressing key.
+- **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 
 ---
 

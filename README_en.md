@@ -143,20 +143,22 @@ Other navigation-level safeguards (both modes):
 
 When to enable `--cloak`: only for sites that block you on fingerprint despite all of the above. See [docs/cloak.en.md](docs/cloak.en.md) for the full guide and tradeoffs.
 
-## Tools (32)
+## Tools (34)
 
 ### Page & Navigation
 
-| Tool              | Description                                                            |
-| ----------------- | ---------------------------------------------------------------------- |
-| `list_pages`      | List open browser pages with snapshot indices (read-only)              |
-| `select_page`     | Select an open page by index as the target for subsequent tools        |
-| `new_page`        | Open a URL in a new page (or reusable `about:blank`) and select it     |
-| `navigate_page`   | Navigate, go back, forward, or reload the selected page                |
-| `list_frames`     | List frames (main frame and iframes) with snapshot indices (read-only) |
-| `select_frame`    | Select a frame by index within the selected page                       |
-| `click_element`   | Strictly resolve and dispatch a real CDP click on one visible element  |
-| `take_screenshot` | Capture a viewport or full-page screenshot (inline attachment or file) |
+| Tool              | Description                                                                 |
+| ----------------- | --------------------------------------------------------------------------- |
+| `list_pages`      | List open browser pages with snapshot indices (read-only)                   |
+| `select_page`     | Select an open page by index as the target for subsequent tools             |
+| `new_page`        | Open a URL in a new page (or reusable `about:blank`) and select it          |
+| `navigate_page`   | Navigate, go back, forward, or reload the selected page                     |
+| `list_frames`     | List frames (main frame and iframes) with snapshot indices (read-only)      |
+| `select_frame`    | Select a frame by index within the selected page                            |
+| `click_element`   | Strictly resolve and dispatch a real CDP click on one visible element       |
+| `fill_element`    | Strictly resolve and dispatch real CDP text input on one editable element   |
+| `press_key`       | Dispatch a real CDP key press on the active or one verified visible element |
+| `take_screenshot` | Capture a viewport or full-page screenshot (inline attachment or file)      |
 
 ### Script Analysis
 
@@ -335,7 +337,7 @@ See [docs/cloak.en.md](docs/cloak.en.md) for when `--cloak` is the right call (a
 
 ## Agent routing evaluation (maintainers)
 
-`npm run eval:routing:validate` checks the actual MCP `tools/list`, server instructions, and the 35 tool-selection contracts in `evals/tool-routing.json` entirely offline. It is part of presubmit and never calls a model endpoint.
+`npm run eval:routing:validate` checks the actual MCP `tools/list`, server instructions, and the 37 tool-selection contracts in `evals/tool-routing.json` entirely offline. It is part of presubmit and never calls a model endpoint.
 
 The real-model evaluation is explicitly opt-in. It makes one request per case to an OpenAI-compatible Chat Completions endpoint and may incur cost:
 

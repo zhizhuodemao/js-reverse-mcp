@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {ElementHandle, Frame} from '../third_party/index.js';
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
 
@@ -16,9 +17,99 @@ import {
 
 const MODIFIERS = ['Alt', 'Control', 'ControlOrMeta', 'Meta', 'Shift'] as const;
 
+const ELEMENT_METADATA_SCHEMA = zod.object({
+  tagName: zod.string(),
+  id: zod.string().nullable(),
+  role: zod.string().nullable(),
+  text: zod.string(),
+  ariaLabel: zod.string().nullable(),
+});
+
+interface ElementMetadata {
+  tagName: string;
+  id: string | null;
+  role: string | null;
+  text: string;
+  ariaLabel: string | null;
+}
+
+async function withVerifiedVisibleElement(
+  frame: Frame,
+  selector: string,
+  explicitIndex: number | undefined,
+  actionLabel: string,
+  act: (element: ElementHandle<Node>) => Promise<void>,
+): Promise<{index: number; matchedCount: number; metadata: ElementMetadata}> {
+  const matches = frame.locator(`css=${selector}`);
+  // Resolve one snapshot of handles. Counting and then acting through a
+  // Locator would resolve the selector twice and could silently choose a
+  // replacement node after a DOM update.
+  const elements = await matches.elementHandles();
+  const count = elements.length;
+  const index = explicitIndex ?? 0;
+
+  try {
+    if (count === 0) {
+      throw new ToolError(
+        'NOT_FOUND',
+        `No element matches selector: ${selector}`,
+      );
+    }
+    if (explicitIndex === undefined && count !== 1) {
+      throw new ToolError(
+        'CONFLICT',
+        `Selector matched ${count} elements. Pass index explicitly to choose one.`,
+      );
+    }
+    if (index >= count) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        `index ${index} is out of range for ${count} matched elements.`,
+      );
+    }
+
+    const element = elements[index]!;
+    if (!(await element.isVisible())) {
+      throw new ToolError(
+        'PRECONDITION_FAILED',
+        `Matched element at index ${index} is not visible.`,
+      );
+    }
+
+    const metadata = await element.evaluate(node => {
+      const domElement = node as Element;
+      return {
+        tagName: domElement.tagName.toLowerCase(),
+        id: domElement.id || null,
+        role: domElement.getAttribute('role'),
+        text: (domElement.textContent ?? '').trim().slice(0, 200),
+        ariaLabel: domElement.getAttribute('aria-label'),
+      };
+    });
+
+    // Keep the exact verified node pinned; an ElementHandle fails if the node
+    // detaches instead of silently resolving a replacement element.
+    await act(element);
+    return {index, matchedCount: count, metadata};
+  } catch (error) {
+    if (error instanceof ToolError) {
+      throw error;
+    }
+    if (error instanceof Error && /timed?\s*out|timeout/i.test(error.message)) {
+      throw error;
+    }
+    throw new ToolError(
+      'CONFLICT',
+      `The verified element changed, detached, or could not complete the ${actionLabel}.`,
+      {cause: error, retryable: true},
+    );
+  } finally {
+    await Promise.allSettled(elements.map(element => element.dispose()));
+  }
+}
+
 /**
  * A deliberately small interaction primitive: one verified element, one click.
- * It does not accept arbitrary JavaScript or silently choose among matches.
  */
 export const clickElement = defineTool({
   name: 'click_element',
@@ -32,40 +123,30 @@ export const clickElement = defineTool({
     openWorldHint: true,
   },
   outputSchema: createToolOutputSchema({
-    action: zod.literal('click').optional(),
-    selector: zod.string().optional(),
-    index: zod.number().int().optional(),
-    matchedCount: zod.number().int().optional(),
-    element: zod
-      .object({
-        tagName: zod.string(),
-        id: zod.string().nullable(),
-        role: zod.string().nullable(),
-        text: zod.string(),
-        ariaLabel: zod.string().nullable(),
-      })
-      .optional(),
+    action: zod.literal('click'),
+    selector: zod.string(),
+    index: zod.number().int(),
+    matchedCount: zod.number().int(),
+    element: ELEMENT_METADATA_SCHEMA,
   }),
   schema: {
     selector: zod
       .string()
       .trim()
       .min(1)
-      .describe(
-        'CSS selector evaluated only in the currently selected frame. Use select_frame first when the target is inside an iframe.',
-      ),
+      .describe('CSS selector evaluated in the selected frame.'),
     index: zod
       .number()
       .int()
       .min(0)
       .optional()
       .describe(
-        'Explicit zero-based match index. Required when the selector matches more than one element.',
+        'Zero-based match index. Required when selector matches more than one element.',
       ),
     button: zod
       .enum(['left', 'middle', 'right'])
       .default('left')
-      .describe('Mouse button. Defaults to left.'),
+      .describe('Mouse button (default: "left").'),
     modifiers: zod
       .array(zod.enum(MODIFIERS))
       .optional()
@@ -74,84 +155,19 @@ export const clickElement = defineTool({
   },
   handler: async (request, response, context) => {
     const frame = context.getSelectedFrame();
-    const matches = frame.locator(`css=${request.params.selector}`);
-    // Resolve one snapshot of handles. Counting and then acting through a
-    // Locator would resolve the selector twice and could silently choose a
-    // replacement node after a DOM update.
-    const elements = await matches.elementHandles();
-    const count = elements.length;
-    const index = request.params.index ?? 0;
-    let metadata: {
-      tagName: string;
-      id: string | null;
-      role: string | null;
-      text: string;
-      ariaLabel: string | null;
-    };
-    try {
-      if (count === 0) {
-        throw new ToolError(
-          'NOT_FOUND',
-          `No element matches selector: ${request.params.selector}`,
-        );
-      }
-      if (request.params.index === undefined && count !== 1) {
-        throw new ToolError(
-          'CONFLICT',
-          `Selector matched ${count} elements. Pass index explicitly to choose one.`,
-        );
-      }
-      if (index >= count) {
-        throw new ToolError(
-          'INVALID_ARGUMENT',
-          `index ${index} is out of range for ${count} matched elements.`,
-        );
-      }
-
-      const element = elements[index]!;
-      if (!(await element.isVisible())) {
-        throw new ToolError(
-          'PRECONDITION_FAILED',
-          `Matched element at index ${index} is not visible.`,
-        );
-      }
-
-      metadata = await element.evaluate(node => {
-        const domElement = node as Element;
-        return {
-          tagName: domElement.tagName.toLowerCase(),
-          id: domElement.id || null,
-          role: domElement.getAttribute('role'),
-          text: (domElement.textContent ?? '').trim().slice(0, 200),
-          ariaLabel: domElement.getAttribute('aria-label'),
-        };
-      });
-      // Keep the exact verified node pinned. A Locator would resolve again and
-      // could click a replacement element if the DOM changed after metadata
-      // collection; an ElementHandle instead fails if that node detaches.
-      await element.click({
-        button: request.params.button,
-        modifiers: request.params.modifiers,
-        timeout: request.params.timeout,
-      });
-    } catch (error) {
-      if (error instanceof ToolError) {
-        throw error;
-      }
-      if (
-        error instanceof Error &&
-        /timed?\s*out|timeout/i.test(error.message)
-      ) {
-        throw error;
-      }
-      throw new ToolError(
-        'CONFLICT',
-        'The verified element changed or detached before the click completed. Inspect the current page and retry.',
-        {cause: error, retryable: true},
-      );
-    } finally {
-      await Promise.allSettled(elements.map(element => element.dispose()));
-    }
+    const {index, matchedCount, metadata} = await withVerifiedVisibleElement(
+      frame,
+      request.params.selector,
+      request.params.index,
+      'click',
+      async element => {
+        await element.click({
+          button: request.params.button,
+          modifiers: request.params.modifiers,
+          timeout: request.params.timeout,
+        });
+      },
+    );
 
     response.appendResponseLine(
       `Clicked ${metadata.tagName} matched by ${request.params.selector} at index ${index}.`,
@@ -160,8 +176,200 @@ export const clickElement = defineTool({
       action: 'click',
       selector: request.params.selector,
       index,
-      matchedCount: count,
+      matchedCount,
       element: metadata,
+    });
+  },
+});
+
+/**
+ * Real CDP text input on one verified, visible editable element.
+ */
+export const fillElement = defineTool({
+  name: 'fill_element',
+  description:
+    'Focuses one visible editable element in the selected frame and inputs text via real CDP events (isTrusted=true). Replaces existing value by default (clear=true); clear=false appends keystrokes without clearing and requires a non-empty value. Fails with CONFLICT on multiple matches unless index is set, or PRECONDITION_FAILED if not visible or not editable.',
+  annotations: {
+    title: 'Fill Element',
+    category: ToolCategory.NAVIGATION,
+    readOnlyHint: false,
+    destructiveHint: true,
+    openWorldHint: true,
+  },
+  outputSchema: createToolOutputSchema({
+    action: zod.literal('fill'),
+    selector: zod.string(),
+    index: zod.number().int(),
+    matchedCount: zod.number().int(),
+    charLength: zod.number().int(),
+    cleared: zod.boolean(),
+    element: ELEMENT_METADATA_SCHEMA,
+  }),
+  schema: {
+    selector: zod
+      .string()
+      .trim()
+      .min(1)
+      .describe('CSS selector evaluated in the selected frame.'),
+    value: zod
+      .string()
+      .describe(
+        'Text to input. Empty string is valid only when clear=true (clears the field).',
+      ),
+    index: zod
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Zero-based match index. Required when selector matches more than one element.',
+      ),
+    clear: zod
+      .boolean()
+      .optional()
+      .default(true)
+      .describe(
+        'Replace existing value when true (default); append keystrokes when false.',
+      ),
+    ...timeoutSchema,
+  },
+  handler: async (request, response, context) => {
+    const {
+      selector,
+      value,
+      index: explicitIndex,
+      clear,
+      timeout,
+    } = request.params;
+    if (!clear && value.length === 0) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'value must be non-empty when clear=false.',
+      );
+    }
+
+    const frame = context.getSelectedFrame();
+    const {index, matchedCount, metadata} = await withVerifiedVisibleElement(
+      frame,
+      selector,
+      explicitIndex,
+      'fill',
+      async element => {
+        if (!(await element.isEditable())) {
+          throw new ToolError(
+            'PRECONDITION_FAILED',
+            `Matched element at index ${explicitIndex ?? 0} is not editable.`,
+          );
+        }
+        if (clear) {
+          await element.fill(value, {timeout});
+        } else {
+          await element.focus();
+          await element.type(value, {timeout});
+        }
+      },
+    );
+
+    response.appendResponseLine(
+      `${clear ? 'Filled' : 'Typed into'} ${metadata.tagName} matched by ${selector} at index ${index} (${value.length} chars).`,
+    );
+    response.setStructuredContent({
+      action: 'fill',
+      selector,
+      index,
+      matchedCount,
+      charLength: value.length,
+      cleared: clear,
+      element: metadata,
+    });
+  },
+});
+
+/**
+ * Real CDP key press on a verified visible element or the currently focused element.
+ */
+export const pressKey = defineTool({
+  name: 'press_key',
+  description:
+    'Dispatches one real CDP keyboard press (isTrusted=true), such as Enter, Escape, Tab, or Control+A. When selector is provided, verifies and focuses that single visible element in the selected frame first; when omitted, dispatches to the currently focused element on the selected page. index is invalid without selector.',
+  annotations: {
+    title: 'Press Key',
+    category: ToolCategory.NAVIGATION,
+    readOnlyHint: false,
+    destructiveHint: true,
+    openWorldHint: true,
+  },
+  outputSchema: createToolOutputSchema({
+    action: zod.literal('press_key'),
+    key: zod.string(),
+    selector: zod.string().optional(),
+    index: zod.number().int().optional(),
+    matchedCount: zod.number().int().optional(),
+    element: ELEMENT_METADATA_SCHEMA.optional(),
+  }),
+  schema: {
+    key: zod
+      .string()
+      .trim()
+      .min(1)
+      .describe(
+        'Key or shortcut chord (e.g. "Enter", "Escape", "Tab", "Backspace", "ArrowDown", "Control+A").',
+      ),
+    selector: zod
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe(
+        'Optional CSS selector in the selected frame to verify and focus before pressing key.',
+      ),
+    index: zod
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Zero-based match index for selector. Invalid unless selector is provided.',
+      ),
+    ...timeoutSchema,
+  },
+  handler: async (request, response, context) => {
+    const {key, selector, index: explicitIndex, timeout} = request.params;
+    if (explicitIndex !== undefined && selector === undefined) {
+      throw new ToolError('INVALID_ARGUMENT', 'index requires selector.');
+    }
+
+    if (selector !== undefined) {
+      const frame = context.getSelectedFrame();
+      const {index, matchedCount, metadata} = await withVerifiedVisibleElement(
+        frame,
+        selector,
+        explicitIndex,
+        'key press',
+        async element => {
+          await element.press(key, {timeout});
+        },
+      );
+      response.appendResponseLine(
+        `Pressed "${key}" on ${metadata.tagName} matched by ${selector} at index ${index}.`,
+      );
+      response.setStructuredContent({
+        action: 'press_key',
+        key,
+        selector,
+        index,
+        matchedCount,
+        element: metadata,
+      });
+      return;
+    }
+
+    const page = context.getSelectedPage();
+    await page.keyboard.press(key);
+    response.appendResponseLine(`Pressed "${key}" on the active element.`);
+    response.setStructuredContent({
+      action: 'press_key',
+      key,
     });
   },
 });
