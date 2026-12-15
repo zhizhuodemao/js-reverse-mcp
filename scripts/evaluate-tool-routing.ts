@@ -13,9 +13,8 @@ import type {Tool} from '@modelcontextprotocol/sdk/types.js';
 
 const MCP_SERVER_PATH = 'build/src/index.js';
 const CORPUS_PATH = 'evals/tool-routing.json';
-const EXPECTED_TOOL_COUNT = 23;
 const MIN_CASES = 20;
-const MAX_CASES = 30;
+const MAX_CASES = 60;
 const REQUIRED_CATEGORIES = [
   'cookie_network',
   'initiator_breakpoint',
@@ -423,14 +422,14 @@ function addDuplicateErrors(
 
 function validateContract(corpus: RoutingCorpus, metadata: McpMetadata): void {
   const errors: string[] = [];
-  if (corpus.expectedToolCount !== EXPECTED_TOOL_COUNT) {
+  if (corpus.expectedToolCount <= 0) {
     errors.push(
-      `Corpus expectedToolCount must remain ${EXPECTED_TOOL_COUNT}, got ${corpus.expectedToolCount}.`,
+      `Corpus expectedToolCount must be positive, got ${corpus.expectedToolCount}.`,
     );
   }
-  if (metadata.tools.length !== EXPECTED_TOOL_COUNT) {
+  if (metadata.tools.length !== corpus.expectedToolCount) {
     errors.push(
-      `MCP must expose exactly ${EXPECTED_TOOL_COUNT} tools, got ${metadata.tools.length}.`,
+      `MCP must expose exactly ${corpus.expectedToolCount} tools (from corpus), got ${metadata.tools.length}.`,
     );
   }
   if (!metadata.instructions) {

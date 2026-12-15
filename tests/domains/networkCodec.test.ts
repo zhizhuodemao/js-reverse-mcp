@@ -209,7 +209,7 @@ test('explains skipped-cache fallback when the body was too large to cache', asy
   const out = await getFormattedResponseBody(response);
   assert.ok(out);
   assert.match(out, /not cached/);
-  assert.match(out, /export with outputFile/);
+  assert.match(out, /save_network_request/);
 });
 
 test('falls back to a live body fetch when nothing was cached', async () => {

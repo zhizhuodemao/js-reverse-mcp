@@ -42,8 +42,7 @@ test('WebSocket traffic summary cache is read and written with frame version', a
         analyze: false,
         groupId: 'A',
         pageSize: 10,
-        show_content: false,
-        includePreservedConnections: false,
+        includePayload: false,
       },
     },
     {
@@ -76,8 +75,7 @@ test('WebSocket message pagination rejects an out-of-range empty page', async ()
           analyze: false,
           pageIdx: 1,
           pageSize: 10,
-          show_content: false,
-          includePreservedConnections: false,
+          includePayload: false,
         },
       },
       {appendResponseLine: () => undefined} as never,
@@ -107,9 +105,7 @@ test('WebSocket frame eviction reports a stable not-found error', async () => {
           wsid: 3,
           analyze: false,
           frameIndex: 99,
-          pageSize: 10,
-          show_content: false,
-          includePreservedConnections: false,
+          includePayload: false,
         },
       },
       {appendResponseLine: () => undefined} as never,
@@ -129,4 +125,29 @@ test('WebSocket frame eviction reports a stable not-found error', async () => {
     (error: unknown) =>
       error instanceof ToolError && error.code === 'NOT_FOUND',
   );
+});
+
+test('get_websocket_messages rejects mutually exclusive mode parameters', async () => {
+  for (const params of [
+    {wsid: 3, analyze: true, frameIndex: 0, includePayload: false},
+    {
+      wsid: 3,
+      analyze: false,
+      frameIndex: 0,
+      pageSize: 10,
+      includePayload: false,
+    },
+    {wsid: 3, analyze: true, groupId: 'A', includePayload: false},
+    {wsid: 3, analyze: true, includePayload: true},
+  ]) {
+    await assert.rejects(
+      getWebSocketMessages.handler(
+        {params} as never,
+        {appendResponseLine: () => undefined} as never,
+        {} as never,
+      ),
+      (error: unknown) =>
+        error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+    );
+  }
 });

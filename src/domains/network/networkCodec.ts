@@ -166,8 +166,8 @@ export function getPendingResponseError(
   debuggerPaused = false,
 ): string {
   return debuggerPaused
-    ? `Request is pending while execution is paused. Resume execution with pause_or_resume(action="resume"), then retry outputPart="${part}".`
-    : `Request is still pending; response data is not available yet. Retry outputPart="${part}" after the request finishes, or export requestBody/queryParams now.`;
+    ? `Request is pending while execution is paused. Resume execution with pause_or_resume(action="resume"), then retry part="${part}".`
+    : `Request is still pending; response data is not available yet. Retry part="${part}" after the request finishes, or export requestBody/queryParams now.`;
 }
 
 export async function getResponseIfCompleted(
@@ -562,13 +562,13 @@ export function computeNetworkRequestExportHintsFromSnapshot(
     query.queryString.length > LONG_QUERY_LIMIT
   ) {
     hints.push(
-      `URL/query payload is large. For parsed GET-style payload data, re-run with outputPart="queryParams" and outputFile="network-req-${reqid}-query.json".`,
+      `URL/query payload is large (reqid=${reqid}); full parsed parameters require save_network_request(part="queryParams").`,
     );
   }
 
   if (snapshot.requestBodyByteLength > BODY_CONTEXT_SIZE_LIMIT) {
     hints.push(
-      `Request body is ${snapshot.requestBodyByteLength} bytes. For exact request bytes, re-run with outputPart="requestBody" and outputFile="network-req-${reqid}-request-body.bin".`,
+      `Request body is ${snapshot.requestBodyByteLength} bytes (reqid=${reqid}); exact bytes require save_network_request(part="requestBody").`,
     );
   }
 
@@ -583,12 +583,12 @@ export function computeNetworkRequestExportHintsFromSnapshot(
 
   if (headersContainSensitiveValues(snapshot.requestHeaders)) {
     hints.push(
-      `Sensitive request header values are redacted inline. For exact request headers, re-run with outputPart="all" and outputFile="network-req-${reqid}.json".`,
+      `Sensitive request header values are redacted inline (reqid=${reqid}); exact headers require save_network_request(part="all").`,
     );
   }
   if (headersWillBeTruncated(snapshot.requestHeaders)) {
     hints.push(
-      `Request headers are truncated inline. For exact request headers, re-run with outputPart="all" and outputFile="network-req-${reqid}.json".`,
+      `Request headers are truncated inline (reqid=${reqid}); exact headers require save_network_request(part="all").`,
     );
   }
 
@@ -597,19 +597,19 @@ export function computeNetworkRequestExportHintsFromSnapshot(
       headersContainSensitiveValues(snapshot.responseHeadersWithoutSetCookie)
     ) {
       hints.push(
-        `Sensitive response header values are redacted inline. For exact response headers, re-run with outputPart="responseHeaders" and outputFile="network-req-${reqid}-response-headers.json".`,
+        `Sensitive response header values are redacted inline (reqid=${reqid}); exact headers require save_network_request(part="responseHeaders").`,
       );
     }
 
     if (headersWillBeTruncated(snapshot.responseHeadersWithoutSetCookie)) {
       hints.push(
-        `Response headers are truncated inline. For exact response headers, re-run with outputPart="responseHeaders" and outputFile="network-req-${reqid}-response-headers.json".`,
+        `Response headers are truncated inline (reqid=${reqid}); exact headers require save_network_request(part="responseHeaders").`,
       );
     }
 
     if (setCookieValuesWillBeOmitted(snapshot.setCookieHeaders)) {
       hints.push(
-        `Some Set-Cookie values are omitted inline because they exceed ${SET_COOKIE_VALUE_INLINE_LIMIT} chars. For exact Set-Cookie values, re-run with outputPart="responseHeaders" and outputFile="network-req-${reqid}-response-headers.json".`,
+        `Some Set-Cookie values are omitted inline because they exceed ${SET_COOKIE_VALUE_INLINE_LIMIT} chars (reqid=${reqid}); exact values require save_network_request(part="responseHeaders").`,
       );
     }
 
@@ -618,11 +618,11 @@ export function computeNetworkRequestExportHintsFromSnapshot(
       isLikelyBinaryContentType(snapshot.contentType)
     ) {
       hints.push(
-        `Response content-type "${snapshot.contentType}" looks binary. For exact response bytes, re-run with outputPart="responseBody" and outputFile="network-req-${reqid}-response.bin".`,
+        `Response content-type "${snapshot.contentType}" is binary (reqid=${reqid}); exact bytes require save_network_request(part="responseBody").`,
       );
     } else if (snapshot.responseBodySize > BODY_CONTEXT_SIZE_LIMIT) {
       hints.push(
-        `Response body is ${snapshot.responseBodySize} bytes. Inline output is only a preview; re-run with outputPart="responseBody" and outputFile="network-req-${reqid}-response.bin" for the full body.`,
+        `Response body is ${snapshot.responseBodySize} bytes and truncated inline (reqid=${reqid}); full body requires save_network_request(part="responseBody").`,
       );
     }
   }
@@ -952,7 +952,7 @@ function getSizeLimitedLines(
       result.push(getSizeLimitedString(line, remaining));
     }
     result.push(
-      `- ... <truncated ${lines.length - i} ${omittedLabel}; use outputFile for exact values>`,
+      `- ... <truncated ${lines.length - i} ${omittedLabel}; save_network_request provides exact values>`,
     );
     break;
   }
@@ -1280,7 +1280,7 @@ async function readResponseBody(
     if (cached?.ok === 'skipped') {
       return {
         ok: false,
-        error: `not cached (${cached.reason}); export with outputFile to fetch the full body. live fetch failed: ${liveError}`,
+        error: `not cached (${cached.reason}); save_network_request can fetch the full body when still live. live fetch failed: ${liveError}`,
       };
     }
     return {

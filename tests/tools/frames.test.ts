@@ -7,11 +7,11 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {selectFrame} from '../../src/tools/frames.js';
+import {listFrames} from '../../src/tools/frames.js';
 
-test('select_frame returns structured pagination when no frames exist', async () => {
+test('list_frames returns structured pagination when no frames exist', async () => {
   let structured: Record<string, unknown> = {};
-  await selectFrame.handler(
+  await listFrames.handler(
     {params: {}},
     {
       appendResponseLine: () => undefined,

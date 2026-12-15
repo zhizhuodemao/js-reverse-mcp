@@ -14,6 +14,7 @@ import {
   createToolOutputSchema,
   defineTool,
   PAGINATION_OUTPUT_SCHEMA,
+  paginationSchema,
   timeoutSchema,
 } from './ToolDefinition.js';
 
@@ -107,9 +108,29 @@ const PAGES_SNAPSHOT_OUTPUT_SCHEMA = createToolOutputSchema({
   pagination: PAGINATION_OUTPUT_SCHEMA.optional(),
 });
 
+export const listPages = defineTool({
+  name: 'list_pages',
+  description:
+    'Lists open browser pages with snapshot indices and selection state. Read-only; indices may shift when pages open or close.',
+  annotations: {
+    title: 'List Pages',
+    category: ToolCategory.NAVIGATION,
+    readOnlyHint: true,
+  },
+  outputSchema: PAGES_SNAPSHOT_OUTPUT_SCHEMA,
+  schema: paginationSchema,
+  handler: async (request, response, context) => {
+    await appendPagesSnapshot(response, context, {
+      pageSize: request.params.pageSize,
+      pageIdx: request.params.pageIdx,
+    });
+  },
+});
+
 export const selectPage = defineTool({
   name: 'select_page',
-  description: `Lists or selects open browser pages. Use it without pageIdx to identify the active page or choose the correct tab before inspecting network traffic, scripts, or frames; pass pageIdx to make one listed page the shared target for later tools. It does not navigate or create pages: use navigate_page to change the selected page's URL and new_page when a separate tab is required. listPageIdx only paginates the page listing and never changes selection.`,
+  description:
+    'Selects an open browser page by snapshot index from list_pages as the active target for subsequent tools. Does not navigate or open tabs.',
   annotations: {
     title: 'Select Page',
     category: ToolCategory.NAVIGATION,
@@ -119,45 +140,19 @@ export const selectPage = defineTool({
   schema: {
     pageIdx: zod
       .number()
-      .optional()
-      .describe(
-        'Snapshot index from the latest page listing. Pass it to make that page the target for later tools; omit it to list pages without changing selection. Re-list after pages open or close because indices can shift.',
-      ),
-    pageSize: zod
-      .number()
-      .int()
-      .positive()
-      .optional()
-      .describe('Maximum pages to list per response. Defaults to 20.'),
-    listPageIdx: zod
-      .number()
       .int()
       .min(0)
-      .optional()
       .describe(
-        'Zero-based pagination index for the page listing only. This is not the pageIdx used to select a browser page. Defaults to 0.',
+        'Zero-based page index from list_pages. Indices may shift when pages open or close.',
       ),
   },
   handler: async (request, response, context) => {
-    if (request.params.pageIdx === undefined) {
-      // List mode
-      await appendPagesSnapshot(response, context, {
-        pageSize: request.params.pageSize,
-        pageIdx: request.params.listPageIdx,
-      });
-      return;
-    }
-
-    // Select mode
     const page = context.getPageByIdx(request.params.pageIdx);
     assertBrowserUrlAllowed(page.url());
     await page.bringToFront();
     await context.selectPage(page);
     await appendPagesSnapshot(response, context, {
-      pageSize: request.params.pageSize,
-      pageIdx:
-        request.params.listPageIdx ??
-        Math.floor(request.params.pageIdx / (request.params.pageSize ?? 20)),
+      pageIdx: Math.floor(request.params.pageIdx / 20),
     });
   },
 });

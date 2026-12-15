@@ -16,6 +16,7 @@ import type {Context, ToolDefinition} from './tools/ToolDefinition.js';
 export const DEFAULT_TOOL_TIMEOUT_MS = 35_000;
 
 export const PAGE_RECOVERY_TOOLS = new Set([
+  'list_pages',
   'new_page',
   'navigate_page',
   'select_page',

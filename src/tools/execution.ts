@@ -29,30 +29,30 @@ export const getRequestInitiator = defineTool({
   },
   capabilities: ['network'],
   outputSchema: createToolOutputSchema({
-    requestId: zod.number().int().positive(),
+    reqid: zod.number().int().positive(),
     requestUrl: zod.string().optional(),
     initiator: zod.record(zod.string(), zod.unknown()).nullable(),
   }),
   schema: {
-    requestId: zod
+    reqid: zod
       .number()
       .int()
       .positive()
       .describe(
-        'Numeric reqid returned by list_network_requests, not a raw CDP request ID. It survives navigation while retained, but becomes stale after FIFO eviction or clear_network_requests; list requests again if needed.',
+        'Stable numeric reqid returned by list_network_requests (not a raw CDP request ID).',
       ),
   },
   handler: async (request, response, context) => {
-    const {requestId} = request.params;
+    const {reqid} = request.params;
 
     try {
       let httpRequest: ReturnType<typeof context.getNetworkRequestById>;
       try {
-        httpRequest = context.getNetworkRequestById(requestId);
+        httpRequest = context.getNetworkRequestById(reqid);
       } catch (error) {
         throw new ToolError(
           'NOT_FOUND',
-          `Network request ${requestId} is no longer retained. List network requests and use a current reqid.`,
+          `Network request ${reqid} is no longer retained.`,
           {cause: error},
         );
       }
@@ -60,15 +60,12 @@ export const getRequestInitiator = defineTool({
 
       if (!initiator) {
         response.appendResponseLine(
-          `No initiator information found for request ${requestId}.`,
+          `No initiator information found for request ${reqid}.`,
         );
         response.appendResponseLine(
-          'This might be a navigation request or the initiator was not captured.',
+          'Initiator capture starts lazily and is not retroactive; navigations and requests sent before attachment may have no script stack.',
         );
-        response.appendResponseLine(
-          'Initiator capture is not retroactive. Reproduce the action now and inspect its new reqid; set break_on_xhr before reproduction if runtime values are required.',
-        );
-        response.setStructuredContent({requestId, initiator: null});
+        response.setStructuredContent({reqid, initiator: null});
         return;
       }
 
@@ -119,7 +116,7 @@ export const getRequestInitiator = defineTool({
         }
       }
       response.setStructuredContent({
-        requestId,
+        reqid,
         requestUrl: httpRequest.url(),
         initiator,
       });

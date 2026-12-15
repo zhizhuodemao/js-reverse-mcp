@@ -32,8 +32,8 @@ function createTool(
   };
 }
 
-test('ALL_TOOLS exposes 23 unique sorted tools and rejects duplicate names', () => {
-  assert.equal(ALL_TOOLS.length, 23);
+test('ALL_TOOLS exposes 28 unique sorted tools and rejects duplicate names', () => {
+  assert.equal(ALL_TOOLS.length, 28);
   const names = ALL_TOOLS.map(tool => tool.name);
   assert.deepEqual(
     names,

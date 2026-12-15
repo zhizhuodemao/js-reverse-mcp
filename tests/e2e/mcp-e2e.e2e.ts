@@ -346,9 +346,9 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     }
   });
 
-  await test('exposes exactly 23 tools without list_console_messages', async () => {
+  await test('exposes exactly 28 orthogonal tools without list_console_messages', async () => {
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 23);
+    assert.equal(listed.tools.length, 28);
     assert.equal(
       listed.tools.some(tool => tool.name === 'list_console_messages'),
       false,
@@ -378,14 +378,14 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(slowRequests[0].pending, true);
     assert.equal(slowRequests[0].status, '[pending: waiting for response]');
 
-    const slowDetail = await callTool('list_network_requests', {reqid: slowId});
+    const slowDetail = await callTool('get_network_request', {reqid: slowId});
     assert.match(slowDetail.text, /\[pending: waiting for response\]/);
     assert.doesNotMatch(slowDetail.text, /pause_or_resume/);
 
-    const slowExport = await callTool('list_network_requests', {
+    const slowExport = await callTool('save_network_request', {
       reqid: slowId,
-      outputFile: path.join(tmpOutDir, 'slow.json'),
-      outputPart: 'all',
+      filePath: path.join(tmpOutDir, 'slow.json'),
+      part: 'all',
     });
     assert.equal(slowExport.isError, true);
     assert.equal(slowExport.structured?.error?.code, 'PRECONDITION_FAILED');
@@ -402,7 +402,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     }
     assert.equal(await waitUntil(() => fixtureState.doneCount >= 1), true);
 
-    const slowDone = await callTool('list_network_requests', {reqid: slowId});
+    const slowDone = await callTool('get_network_request', {reqid: slowId});
     assert.equal(
       (slowDone.structured?.data?.request as {pending: boolean; status: string})
         .pending,
@@ -414,10 +414,10 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     );
 
     const bodyOut = path.join(tmpOutDir, 'slow-body.txt');
-    const exported = await callTool('list_network_requests', {
+    const exported = await callTool('save_network_request', {
       reqid: slowId,
-      outputFile: bodyOut,
-      outputPart: 'responseBody',
+      filePath: bodyOut,
+      part: 'responseBody',
     });
     assert.equal(exported.isError, false);
     assert.equal(await fs.readFile(bodyOut, 'utf8'), 'ok');
@@ -435,7 +435,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.match(flowEntries[0].setCookieValues[0], /sid=secret-http-only/);
 
     // Invalid reqid=0 is rejected rather than returning empty success.
-    const req0 = await callTool('list_network_requests', {reqid: 0});
+    const req0 = await callTool('get_network_request', {reqid: 0});
     assert.equal(req0.isError, true);
   });
 
@@ -600,7 +600,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.match(outText.text, /clicked:1/);
 
     // Frame listing and switching.
-    const frames = await callTool('select_frame', {});
+    const frames = await callTool('list_frames', {});
     const frameList = frames.structured?.data?.frames as Array<{
       frameIdx: number;
       name: string;
@@ -639,14 +639,14 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
 
   await test('websocket: lazy capture, frame listing, pattern analysis, and frame detail', async () => {
     // Initialize lazy WebSocket capability first, then open WS page.
-    const initWs = await callTool('get_websocket_messages', {});
+    const initWs = await callTool('list_websocket_connections', {});
     assert.equal(initWs.isError, false);
 
     await callTool('new_page', {url: `${baseUrl}/ws-page`});
 
     let connections: Array<{wsid: number; frameCount: number}> = [];
     for (let i = 0; i < 40; i++) {
-      const listed = await callTool('get_websocket_messages', {});
+      const listed = await callTool('list_websocket_connections', {});
       connections =
         (listed.structured?.data?.connections as Array<{
           wsid: number;

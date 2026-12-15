@@ -16,10 +16,15 @@ import {
   pauseOrResume,
   step,
 } from './execution.js';
-import {selectFrame} from './frames.js';
+import {listFrames, selectFrame} from './frames.js';
 import {clickElement} from './interaction.js';
-import {clearNetworkRequests, listNetworkRequests} from './network.js';
-import {navigatePage, newPage, selectPage} from './pages.js';
+import {
+  clearNetworkRequests,
+  getNetworkRequest,
+  listNetworkRequests,
+  saveNetworkRequest,
+} from './network.js';
+import {listPages, navigatePage, newPage, selectPage} from './pages.js';
 import {screenshot} from './screenshot.js';
 import {evaluateScript} from './script.js';
 import {clearSiteData} from './siteData.js';
@@ -30,7 +35,7 @@ import {
   searchInSources,
 } from './sources.js';
 import type {ToolDefinition} from './ToolDefinition.js';
-import {getWebSocketMessages} from './websocket.js';
+import {getWebSocketMessages, listWebSocketConnections} from './websocket.js';
 
 export function createToolRegistry(
   tools: readonly ToolDefinition[],
@@ -46,15 +51,17 @@ export function createToolRegistry(
 }
 
 /**
- * Explicit manifest of all 23 MCP tools exposed by js-reverse-mcp.
+ * Explicit manifest of all MCP tools exposed by js-reverse-mcp.
  * Kept explicit instead of scanning module exports via Object.values so helper
  * exports can never be registered accidentally.
  */
 export const ALL_TOOLS: readonly ToolDefinition[] = createToolRegistry([
   // Navigation, pages, frames, and interaction
+  listPages,
   selectPage,
   newPage,
   navigatePage,
+  listFrames,
   selectFrame,
   clickElement,
   screenshot,
@@ -62,7 +69,10 @@ export const ALL_TOOLS: readonly ToolDefinition[] = createToolRegistry([
   clearSiteData,
   // Network and WebSocket
   listNetworkRequests,
+  getNetworkRequest,
+  saveNetworkRequest,
   clearNetworkRequests,
+  listWebSocketConnections,
   getWebSocketMessages,
   // Sources
   listScripts,

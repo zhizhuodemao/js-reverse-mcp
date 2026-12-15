@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "expectedToolCount": 23,
+  "expectedToolCount": 28,
   "cases": [
     {
       "id": "list-script-urls",
@@ -59,7 +59,7 @@
       "category": "initiator_breakpoint",
       "prompt": "Captured request reqid 42 is the interesting API call. Show which JavaScript call stack initiated it.",
       "expectedTool": "get_request_initiator",
-      "expectedArgs": {"requestId": 42}
+      "expectedArgs": {"reqid": 42}
     },
     {
       "id": "inspect-paused-scopes",
@@ -180,7 +180,7 @@
       "id": "list-websockets",
       "category": "websocket",
       "prompt": "List WebSocket connections whose URL contains /realtime; do not inspect the HTTP upgrade request.",
-      "expectedTool": "get_websocket_messages",
+      "expectedTool": "list_websocket_connections",
       "expectedArgs": {"urlFilter": "/realtime"}
     },
     {
@@ -194,11 +194,11 @@
       "id": "export-cookie-headers",
       "category": "cookie_network",
       "prompt": "Cookie tracing returned reqid 73. Export its complete response headers, including repeated Set-Cookie attributes, to the new file /tmp/session-headers.json.",
-      "expectedTool": "list_network_requests",
+      "expectedTool": "save_network_request",
       "expectedArgs": {
         "reqid": 73,
-        "outputPart": "responseHeaders",
-        "outputFile": "/tmp/session-headers.json"
+        "part": "responseHeaders",
+        "filePath": "/tmp/session-headers.json"
       }
     },
     {
@@ -223,15 +223,22 @@
       "id": "list-open-pages",
       "category": "page_frame",
       "prompt": "List the currently open browser pages without changing which one is selected.",
-      "expectedTool": "select_page",
+      "expectedTool": "list_pages",
       "expectedArgs": {}
     },
     {
       "id": "list-frames",
       "category": "page_frame",
       "prompt": "列出当前页面的 frame 和 iframe，但不要改变当前执行上下文。",
-      "expectedTool": "select_frame",
+      "expectedTool": "list_frames",
       "expectedArgs": {}
+    },
+    {
+      "id": "inspect-network-request",
+      "category": "cookie_network",
+      "prompt": "Inspect the headers and body preview of captured HTTP request reqid 18.",
+      "expectedTool": "get_network_request",
+      "expectedArgs": {"reqid": 18}
     }
   ]
 }

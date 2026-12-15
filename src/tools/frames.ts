@@ -14,6 +14,7 @@ import {
   createToolOutputSchema,
   defineTool,
   PAGINATION_OUTPUT_SCHEMA,
+  paginationSchema,
 } from './ToolDefinition.js';
 
 function getFrameDepth(frame: Frame): number {
@@ -27,130 +28,115 @@ function getFrameDepth(frame: Frame): number {
 }
 
 /**
- * List frames or select a frame for code execution.
+ * List frames (including iframes) in the currently selected page.
+ */
+export const listFrames = defineTool({
+  name: 'list_frames',
+  description:
+    'Lists frames (main frame and iframes) in the currently selected page with snapshot indices, URLs, names, nesting depth, and selection state. Read-only; indices may shift on navigation or frame attachment/detachment.',
+  annotations: {
+    title: 'List Frames',
+    category: ToolCategory.DEBUGGING,
+    readOnlyHint: true,
+  },
+  outputSchema: createToolOutputSchema({
+    frames: zod.array(
+      zod.object({
+        frameIdx: zod.number().int(),
+        url: zod.string(),
+        name: zod.string(),
+        selected: zod.boolean(),
+        depth: zod.number().int(),
+      }),
+    ),
+    pagination: PAGINATION_OUTPUT_SCHEMA,
+  }),
+  schema: paginationSchema,
+  handler: async (request, response, context) => {
+    const page = context.getSelectedPage();
+    const frames = page.frames();
+    const currentFrame = context.getSelectedFrame();
+
+    const paginated = paginateOrThrow(frames, {
+      pageSize: request.params.pageSize,
+      pageIdx: request.params.pageIdx,
+    });
+
+    if (frames.length === 0) {
+      response.appendResponseLine('No frames found.');
+      response.setStructuredContent({
+        frames: [],
+        pagination: paginated.meta,
+      });
+      return;
+    }
+
+    response.appendResponseLine(
+      `Frames (${frames.length} total), showing ${paginated.startIndex + 1}-${paginated.endIndex}:\n`,
+    );
+
+    for (let offset = 0; offset < paginated.items.length; offset++) {
+      const frame = paginated.items[offset];
+      const i = paginated.startIndex + offset;
+      const isSelected = frame === currentFrame;
+      const indent = getFrameDepth(frame);
+      const prefix = '  '.repeat(indent);
+      const marker = isSelected ? ' [selected]' : '';
+      const name = frame.name() ? ` name="${frame.name()}"` : '';
+      response.appendResponseLine(
+        `${prefix}${i}: ${frame.url() || '(empty)'}${name}${marker}`,
+      );
+    }
+    if (paginated.meta.hasNextPage) {
+      response.appendResponseLine(
+        `Next page: pageIdx=${paginated.meta.pageIdx + 1}`,
+      );
+    }
+    response.setStructuredContent({
+      frames: paginated.items.map((frame, offset) => ({
+        frameIdx: paginated.startIndex + offset,
+        url: frame.url(),
+        name: frame.name(),
+        selected: frame === currentFrame,
+        depth: getFrameDepth(frame),
+      })),
+      pagination: paginated.meta,
+    });
+  },
+});
+
+/**
+ * Select a frame in the currently selected page.
  */
 export const selectFrame = defineTool({
   name: 'select_frame',
   description:
-    'Lists or selects frames, including iframes, within the current page. Use it when the target element, page-defined global, script, or execution context may live in an iframe: first list frames, then pass frameIdx before click_element or evaluate_script. Omitting frameIdx lists 20 frames per page without changing context; passing frameIdx changes the shared frame target, with 0 restoring the main frame. It does not switch browser tabs or navigate—use select_page or navigate_page for those actions—and listPageIdx only paginates this listing.',
+    'Selects a frame within the currently selected page by snapshot index from list_frames as the target for subsequent frame-aware tools; index 0 restores the main frame. Does not switch browser pages or force Debugger activation.',
   annotations: {
     title: 'Select Frame',
     category: ToolCategory.DEBUGGING,
     readOnlyHint: false,
   },
   outputSchema: createToolOutputSchema({
-    frames: zod
-      .array(
-        zod.object({
-          frameIdx: zod.number().int(),
-          url: zod.string(),
-          name: zod.string(),
-          selected: zod.boolean(),
-          depth: zod.number().int(),
-        }),
-      )
-      .optional(),
-    selectedFrame: zod
-      .object({
-        frameIdx: zod.number().int(),
-        url: zod.string(),
-        name: zod.string(),
-        isMainFrame: zod.boolean(),
-      })
-      .optional(),
-    pagination: PAGINATION_OUTPUT_SCHEMA.optional(),
+    selectedFrame: zod.object({
+      frameIdx: zod.number().int(),
+      url: zod.string(),
+      name: zod.string(),
+      isMainFrame: zod.boolean(),
+    }),
   }),
   schema: {
     frameIdx: zod
       .number()
       .int()
       .min(0)
-      .optional()
       .describe(
-        'Frame index from the latest frame listing. Pass it to target later frame-aware tools; 0 restores the main frame. Omit it to list frames without changing context, and re-list after navigation or frame attachment/detachment because indices can shift.',
-      ),
-    pageSize: zod
-      .number()
-      .int()
-      .positive()
-      .optional()
-      .describe('Maximum frames to list per response. Defaults to 20.'),
-    listPageIdx: zod
-      .number()
-      .int()
-      .min(0)
-      .optional()
-      .describe(
-        'Zero-based pagination index for the frame listing only. This is not the frameIdx used to select a frame. Defaults to 0.',
+        'Zero-based frame index from list_frames; 0 selects the main frame.',
       ),
   },
   handler: async (request, response, context) => {
     const page = context.getSelectedPage();
     const frames = page.frames();
-    const currentFrame = context.getSelectedFrame();
-
-    if (request.params.frameIdx === undefined) {
-      // List mode
-      if (frames.length === 0) {
-        const empty = paginateOrThrow(
-          frames,
-          {
-            pageSize: request.params.pageSize,
-            pageIdx: request.params.listPageIdx,
-          },
-          {pageParamName: 'listPageIdx'},
-        );
-        response.appendResponseLine('No frames found.');
-        response.setStructuredContent({
-          frames: [],
-          pagination: empty.meta,
-        });
-        return;
-      }
-
-      const paginated = paginateOrThrow(
-        frames,
-        {
-          pageSize: request.params.pageSize,
-          pageIdx: request.params.listPageIdx,
-        },
-        {pageParamName: 'listPageIdx'},
-      );
-      response.appendResponseLine(
-        `Frames (${frames.length} total), showing ${paginated.startIndex + 1}-${paginated.endIndex}:\n`,
-      );
-
-      for (let offset = 0; offset < paginated.items.length; offset++) {
-        const frame = paginated.items[offset];
-        const i = paginated.startIndex + offset;
-        const isSelected = frame === currentFrame;
-        const indent = getFrameDepth(frame);
-        const prefix = '  '.repeat(indent);
-        const marker = isSelected ? ' [selected]' : '';
-        const name = frame.name() ? ` name="${frame.name()}"` : '';
-        response.appendResponseLine(
-          `${prefix}${i}: ${frame.url() || '(empty)'}${name}${marker}`,
-        );
-      }
-      if (paginated.meta.hasNextPage) {
-        response.appendResponseLine(
-          `Next page: listPageIdx=${paginated.meta.pageIdx + 1}`,
-        );
-      }
-      response.setStructuredContent({
-        frames: paginated.items.map((frame, offset) => ({
-          frameIdx: paginated.startIndex + offset,
-          url: frame.url(),
-          name: frame.name(),
-          selected: frame === currentFrame,
-          depth: getFrameDepth(frame),
-        })),
-        pagination: paginated.meta,
-      });
-      return;
-    }
-
-    // Select mode
     const {frameIdx} = request.params;
 
     if (frameIdx >= frames.length) {

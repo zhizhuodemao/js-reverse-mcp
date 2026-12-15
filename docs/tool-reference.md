@@ -2,7 +2,7 @@
 
 # Chrome DevTools MCP Tool Reference
 
-**Total: 23 tools.**
+**Total: 28 tools.**
 
 Every tool declares an MCP output schema. Successful calls and errors raised by
 tool handlers or runtime operations return `structuredContent` with a stable
@@ -11,19 +11,24 @@ envelope: `ok`, `tool`, `summary`, optional machine-readable `data`, and an
 input validation errors use the standard MCP/JSON-RPC error response. Text
 content is kept for human-readable compatibility.
 
-- **[Navigation automation](#navigation-automation)** (4 tools)
+- **[Navigation automation](#navigation-automation)** (5 tools)
   - [`click_element`](#click_element)
+  - [`list_pages`](#list_pages)
   - [`navigate_page`](#navigate_page)
   - [`new_page`](#new_page)
   - [`select_page`](#select_page)
 - **[Browser state](#browser-state)** (1 tool)
   - [`clear_site_data`](#clear_site_data)
-- **[Network](#network)** (3 tools)
+- **[Network](#network)** (6 tools)
   - [`clear_network_requests`](#clear_network_requests)
+  - [`get_network_request`](#get_network_request)
   - [`get_websocket_messages`](#get_websocket_messages)
   - [`list_network_requests`](#list_network_requests)
-- **[Debugging](#debugging)** (3 tools)
+  - [`list_websocket_connections`](#list_websocket_connections)
+  - [`save_network_request`](#save_network_request)
+- **[Debugging](#debugging)** (4 tools)
   - [`evaluate_script`](#evaluate_script)
+  - [`list_frames`](#list_frames)
   - [`select_frame`](#select_frame)
   - [`take_screenshot`](#take_screenshot)
 - **[JS Reverse Engineering](#js-reverse-engineering)** (12 tools)
@@ -56,6 +61,17 @@ content is kept for human-readable compatibility.
 
 ---
 
+### `list_pages`
+
+**Description:** Lists open browser pages with snapshot indices and selection state. Read-only; indices may shift when pages open or close.
+
+**Parameters:**
+
+- **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
+- **pageSize** (integer) _(optional)_: Maximum items per page. Defaults to 20.
+
+---
+
 ### `navigate_page`
 
 **Description:** Navigates, reloads, or moves through history in the currently selected page. Use it to reproduce requests, trigger configured breakpoints, refresh scripts, or continue a workflow in the same tab; use [`new_page`](#new_page) when a separate tab is required. It does not clear cookies, storage, cache, or site data, so call [`clear_site_data`](#clear_site_data) first only when a clean replay is intended. It waits for DOMContentLoaded rather than every background resource; if a breakpoint pauses loading, use [`get_paused_info`](#get_paused_info) and then [`pause_or_resume`](#pause_or_resume)(action="resume"). Navigation invalidates old script IDs, while tracked URL and XHR/Fetch breakpoints are restored when possible.
@@ -83,13 +99,11 @@ content is kept for human-readable compatibility.
 
 ### `select_page`
 
-**Description:** Lists or selects open browser pages. Use it without pageIdx to identify the active page or choose the correct tab before inspecting network traffic, scripts, or frames; pass pageIdx to make one listed page the shared target for later tools. It does not navigate or create pages: use [`navigate_page`](#navigate_page) to change the selected page's URL and [`new_page`](#new_page) when a separate tab is required. listPageIdx only paginates the page listing and never changes selection.
+**Description:** Selects an open browser page by snapshot index from [`list_pages`](#list_pages) as the active target for subsequent tools. Does not navigate or open tabs.
 
 **Parameters:**
 
-- **listPageIdx** (integer) _(optional)_: Zero-based pagination index for the page listing only. This is not the pageIdx used to select a browser page. Defaults to 0.
-- **pageIdx** (number) _(optional)_: Snapshot index from the latest page listing. Pass it to make that page the target for later tools; omit it to list pages without changing selection. Re-list after pages open or close because indices can shift.
-- **pageSize** (integer) _(optional)_: Maximum pages to list per response. Defaults to 20.
+- **pageIdx** (integer) **(required)**: Zero-based page index from [`list_pages`](#list_pages). Indices may shift when pages open or close.
 
 ---
 
@@ -109,47 +123,77 @@ content is kept for human-readable compatibility.
 
 ### `clear_network_requests`
 
-**Description:** Discard captured HTTP(S) evidence for the currently selected page after confirm=true. Use this immediately before reproducing an action when a clean network capture window is needed; do not use it to reset login, cookies, cache, or other browser state. It irreversibly clears the in-memory request queue, cached response bodies, and initiator maps only. Browser cookies, HTTP cache, origin storage, and WebSocket connections/messages are unchanged; use [`clear_site_data`](#clear_site_data) for cookie and storage reset. New captures continue above the previous reqid high-water mark because reqids are never reused.
+**Description:** Irreversibly discards the in-memory HTTP(S) request queue, cached response bodies, and initiator maps for the selected page. Does not alter cookies, HTTP cache, site storage, or WebSocket capture. Previously issued reqids are never reused.
 
 **Parameters:** None
 
 ---
 
-### `get_websocket_messages`
+### `get_network_request`
 
-**Description:** Inspect captured bidirectional WebSocket connections and frame payloads for the selected page. Use this for WebSocket, socket, live-update, push, streaming, or realtime message flows; use [`list_network_requests`](#list_network_requests) for ordinary HTTP/XHR/fetch traffic and WebSocket upgrade request headers. WebSocket capture starts lazily on this tool's first use and is not retroactive: if the relevant socket already connected or exchanged frames, call this tool once to initialize capture, then reload or reproduce the flow. Without wsid it lists connections so you can choose one. With wsid it lists paginated sent/received frames; add show_content=true for payload previews. With wsid and analyze=true it groups frames by payload pattern and returns group IDs and sample frame indices; then use groupId to inspect one pattern. With wsid and frameIndex it returns one retained frame's detailed payload using the stable index shown in frame tables or analysis samples.
+**Description:** Returns bounded inline details (timing, headers, Set-Cookie previews, request/response body previews, redirect chain, failure status) for one retained HTTP(S) request by reqid. Read-only. Inline headers and bodies are truncated at 4096 bytes and sensitive headers may be redacted; pending requests omit response data.
 
 **Parameters:**
 
-- **analyze** (boolean) _(optional)_: With wsid, group retained frames by payload pattern/fingerprint. Use this to discover message types in noisy realtime traffic; it returns traffic statistics, group IDs, and sample stable frame indices. Follow with groupId or frameIndex for focused inspection.
-- **direction** (enum: "sent", "received") _(optional)_: With wsid, restrict frame-list, analysis, or group results to frames "sent" by the page or "received" from the server. It does not filter connection-list mode.
-- **frameIndex** (integer) _(optional)_: With wsid, return one retained frame and its payload by stable frame index. This is the Idx shown in frame tables or analyze=true samples, not a page-relative array offset. Indices are monotonic and may begin above 0 after older frames are evicted.
-- **groupId** (string) _(optional)_: With wsid, list only frames from a pattern group such as A, B, or C. Run analyze=true first to discover group IDs. If analysis used direction, repeat the same direction because grouping is computed over that filtered frame set.
-- **includePreservedConnections** (boolean) _(optional)_: In connection-list mode only (without wsid), include connections preserved from the last three navigations. Use this when the relevant socket belonged to a previous page state.
-- **pageIdx** (integer) _(optional)_: Zero-based page for the active connection-list, frame-list, group-list, or analysis-group mode. Omit it for the first page.
-- **pageSize** (integer) _(optional)_: Items per page: connections when wsid is omitted, frames in normal/group mode, or pattern groups when analyze=true. Defaults to 10.
-- **show_content** (boolean) _(optional)_: With wsid in normal or group frame-list mode, include payload previews up to 10,000 characters for frames on the current page. Leave false for compact metadata, or use frameIndex when one exact frame needs detailed inspection.
-- **urlFilter** (string) _(optional)_: In connection-list mode only (without wsid), return WebSocket URLs containing this substring. Use it to narrow by host, path, or query text.
-- **wsid** (integer) _(optional)_: Select a WebSocket connection by the wsid returned from connection-list mode. Omit it to list captured connections before inspecting their frames.
+- **reqid** (integer) **(required)**: Stable positive request ID from [`list_network_requests`](#list_network_requests).
+
+---
+
+### `get_websocket_messages`
+
+**Description:** Reads retained bidirectional frames or payload-pattern groups for one WebSocket connection by wsid. Read-only. Capture is lazy and non-retroactive; retained frames are evicted under count/byte budgets and keep monotonic stable frame indices. Inline payloads are bounded to 10,000 characters.
+
+**Parameters:**
+
+- **analyze** (boolean) _(optional)_: Group retained frames by payload pattern/fingerprint. Mutually exclusive with frameIndex, groupId, and includePayload.
+- **direction** (enum: "sent", "received") _(optional)_: Restrict frame listing, group listing, or pattern analysis to "sent" or "received" frames. Invalid with frameIndex.
+- **frameIndex** (integer) _(optional)_: Return one retained frame by stable frame index (not page-relative offset). Mutually exclusive with analyze, groupId, direction, includePayload, pageSize, and pageIdx.
+- **groupId** (string) _(optional)_: List retained frames belonging to a pattern group ID (e.g. A, B, C). Grouping is computed over the same direction filter. Mutually exclusive with analyze and frameIndex.
+- **includePayload** (boolean) _(optional)_: Include payload previews (up to 10,000 chars) for frames on the current page in frame-list or group-list mode. Invalid with analyze or frameIndex.
+- **pageIdx** (integer) _(optional)_: Zero-based page index (default: 0). Invalid with frameIndex.
+- **pageSize** (integer) _(optional)_: Items per page (frames or analysis groups; default: 10). Invalid with frameIndex.
+- **wsid** (integer) **(required)**: Stable WebSocket connection ID from [`list_websocket_connections`](#list_websocket_connections).
 
 ---
 
 ### `list_network_requests`
 
-**Description:** Inspect captured HTTP(S) traffic for the currently selected page. Use this for API calls, request or response headers and bodies, redirects, authentication/session flows, replay or signing inputs, and determining which response created, refreshed, rotated, overwritten, or deleted a cookie. Without reqid it lists and filters requests; with cookieName it traces exact response Set-Cookie updates oldest-first, including cookies with HttpOnly, Secure, or SameSite attributes that page JavaScript cannot fully inspect; with reqid it returns bounded request details; with reqid plus outputFile it exports exact data. To inspect complete Set-Cookie values and attributes, export outputPart="responseHeaders" for a reqid returned by cookieName mode. cookieName never searches outbound Cookie request headers. Use [`get_websocket_messages`](#get_websocket_messages) for WebSocket frame payloads; this tool only represents the HTTP upgrade request. Capture begins when this MCP attaches and is not retroactive, so reload or reproduce traffic that occurred earlier. Captures then survive navigation in a 5000-request FIFO queue. List and cookie-flow modes default to 20 items per page; filters combine with AND and multiple values inside one filter combine with OR.
+**Description:** Lists and filters captured HTTP(S) requests for the selected page, or traces oldest-first response Set-Cookie updates for an exact cookieName. Read-only. Capture starts on attachment and is not retroactive; retained requests survive navigation in a 5000-request FIFO queue. Filters combine with AND; multiple values within methods or resourceTypes combine with OR. cookieName inspects response Set-Cookie headers only (including HttpOnly/Secure/SameSite) and never outbound Cookie headers. Represents HTTP upgrade requests only, not WebSocket frames.
 
 **Parameters:**
 
-- **confirmOverwrite** (boolean) _(optional)_: Must be true when outputFile already exists. New files do not require confirmation.
-- **cookieName** (string) _(optional)_: Trace an exact cookie name in response Set-Cookie headers. Use this when asked where, when, or by which response a cookie was created, refreshed, rotated, overwritten, or deleted, including HttpOnly cookies and cookies carrying Secure or SameSite attributes. Matching setter responses are returned oldest-first with reqids and use pageSize/pageIdx. Export outputPart="responseHeaders" for a returned reqid to inspect the complete value and Path, Domain, HttpOnly, Secure, SameSite, Expires, or Max-Age attributes. This mode does not search outbound Cookie request headers.
-- **methods** (array) _(optional)_: Filter requests by HTTP method (the request verb). Matched case-insensitively. Pass one or more of GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS; multiple values are OR-ed (e.g. ["POST"] shows only POSTs, ["GET","POST"] shows both). Use this to hunt for submissions (POST/PUT/PATCH) versus reads (GET). This is the HTTP verb, distinct from resourceTypes which filters by resource category (xhr, document, ...). When omitted or empty, methods are not filtered.
-- **outputFile** (string) _(optional)_: With reqid, save selected network data to a local file. Use export instead of bounded inline details for complete Set-Cookie headers, exact bytes, large or binary bodies, long query payloads, replay/signature inputs, or external decoding. Absolute paths and paths relative to the current working directory are supported. The response reports the resolved absolute path; use it with [`evaluate_script`](#evaluate_script) localFilePath for browser-side processing. Subject to --allowedRoots when configured.
-- **outputPart** (enum: "all", "responseHeaders", "responseBody", "requestBody", "queryParams") _(optional)_: Select what outputFile receives for the chosen reqid. Use "responseHeaders" for complete cookie attributes and repeated Set-Cookie headers, "responseBody" for raw response bytes, "requestBody" for captured request bytes, "queryParams" for parsed URL parameters, or "all" for a JSON bundle of metadata, headers, query parameters, and body content/metadata. Defaults to "all" when outputFile is set.
-- **pageIdx** (integer) _(optional)_: Zero-based page to return in request-list or cookie-flow mode. Omit it for the first page.
-- **pageSize** (integer) _(optional)_: Maximum requests or Set-Cookie updates per page in list or cookie-flow mode. Defaults to 20.
-- **reqid** (integer) _(optional)_: Inspect one captured request by the reqid returned by request-list or cookie-flow mode. Omit it to list/filter requests or trace cookie setters. Add outputFile when exact, complete, or large data is needed.
-- **resourceTypes** (array) _(optional)_: Filter requests to only return requests of the specified resource types (xhr, fetch, document, script, ...). This is the resource category, NOT the HTTP verb — use methods for GET/POST filtering. When omitted or empty, returns all requests.
-- **urlFilter** (string) _(optional)_: Filter request-list results to URLs containing this substring. Use an endpoint path, host, query fragment, or other known URL text; combine with methods/resourceTypes to narrow an API flow.
+- **cookieName** (string) _(optional)_: Exact cookie name matched against response Set-Cookie headers (oldest-first). Does not match outbound Cookie request headers.
+- **methods** (array) _(optional)_: HTTP verbs to match (case-insensitive, OR-ed). Distinct from resourceTypes.
+- **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
+- **pageSize** (integer) _(optional)_: Maximum items per page. Defaults to 20.
+- **resourceTypes** (array) _(optional)_: Resource categories to match (OR-ed). Distinct from methods.
+- **urlFilter** (string) _(optional)_: Case-insensitive substring matched against request URLs.
+
+---
+
+### `list_websocket_connections`
+
+**Description:** Lists captured WebSocket connections for the selected page with stable wsids, status, and frame counts. Read-only. WebSocket capture starts lazily on first WebSocket tool use and is not retroactive.
+
+**Parameters:**
+
+- **includePreservedConnections** (boolean) _(optional)_: Include WebSocket connections preserved from up to the last three navigations (default: false).
+- **pageIdx** (integer) _(optional)_: Zero-based page index (default: 0).
+- **pageSize** (integer) _(optional)_: Maximum connections per page (default: 10).
+- **urlFilter** (string) _(optional)_: Case-insensitive substring matched against WebSocket URLs.
+
+---
+
+### `save_network_request`
+
+**Description:** Exports exact, unredacted, non-truncated data for one retained HTTP(S) request to a local file. Subject to --allowedRoots when configured. Fails with PRECONDITION_FAILED if response-side data is requested while the request is still pending.
+
+**Parameters:**
+
+- **confirmOverwrite** (boolean) _(optional)_: Must be true to overwrite an existing filePath. New files do not require confirmation.
+- **filePath** (string) **(required)**: Destination path, absolute or relative to the server working directory. Subject to --allowedRoots.
+- **part** (enum: "all", "responseHeaders", "responseBody", "requestBody", "queryParams") _(optional)_: Data slice to write: "all" (JSON bundle), "responseHeaders" (full headers + repeated Set-Cookie), "responseBody" (raw bytes), "requestBody" (raw bytes), or "queryParams" (parsed JSON). Defaults to "all".
+- **reqid** (integer) **(required)**: Stable positive request ID from [`list_network_requests`](#list_network_requests).
 
 ---
 
@@ -170,15 +214,24 @@ content is kept for human-readable compatibility.
 
 ---
 
-### `select_frame`
+### `list_frames`
 
-**Description:** Lists or selects frames, including iframes, within the current page. Use it when the target element, page-defined global, script, or execution context may live in an iframe: first list frames, then pass frameIdx before [`click_element`](#click_element) or [`evaluate_script`](#evaluate_script). Omitting frameIdx lists 20 frames per page without changing context; passing frameIdx changes the shared frame target, with 0 restoring the main frame. It does not switch browser tabs or navigate—use [`select_page`](#select_page) or [`navigate_page`](#navigate_page) for those actions—and listPageIdx only paginates this listing.
+**Description:** Lists frames (main frame and iframes) in the currently selected page with snapshot indices, URLs, names, nesting depth, and selection state. Read-only; indices may shift on navigation or frame attachment/detachment.
 
 **Parameters:**
 
-- **frameIdx** (integer) _(optional)_: Frame index from the latest frame listing. Pass it to target later frame-aware tools; 0 restores the main frame. Omit it to list frames without changing context, and re-list after navigation or frame attachment/detachment because indices can shift.
-- **listPageIdx** (integer) _(optional)_: Zero-based pagination index for the frame listing only. This is not the frameIdx used to select a frame. Defaults to 0.
-- **pageSize** (integer) _(optional)_: Maximum frames to list per response. Defaults to 20.
+- **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
+- **pageSize** (integer) _(optional)_: Maximum items per page. Defaults to 20.
+
+---
+
+### `select_frame`
+
+**Description:** Selects a frame within the currently selected page by snapshot index from [`list_frames`](#list_frames) as the target for subsequent frame-aware tools; index 0 restores the main frame. Does not switch browser pages or force Debugger activation.
+
+**Parameters:**
+
+- **frameIdx** (integer) **(required)**: Zero-based frame index from [`list_frames`](#list_frames); 0 selects the main frame.
 
 ---
 
@@ -226,7 +279,7 @@ content is kept for human-readable compatibility.
 
 **Parameters:**
 
-- **requestId** (integer) **(required)**: Numeric reqid returned by [`list_network_requests`](#list_network_requests), not a raw CDP request ID. It survives navigation while retained, but becomes stale after FIFO eviction or [`clear_network_requests`](#clear_network_requests); list requests again if needed.
+- **reqid** (integer) **(required)**: Stable numeric reqid returned by [`list_network_requests`](#list_network_requests) (not a raw CDP request ID).
 
 ---
 
