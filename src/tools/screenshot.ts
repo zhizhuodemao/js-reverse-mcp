@@ -5,9 +5,10 @@
  */
 
 import {zod} from '../third_party/index.js';
+import {ToolError} from '../ToolError.js';
 
 import {ToolCategory} from './categories.js';
-import {defineTool} from './ToolDefinition.js';
+import {createToolOutputSchema, defineTool} from './ToolDefinition.js';
 
 export const screenshot = defineTool({
   name: 'take_screenshot',
@@ -18,6 +19,13 @@ export const screenshot = defineTool({
     // Not read-only due to filePath param.
     readOnlyHint: false,
   },
+  outputSchema: createToolOutputSchema({
+    format: zod.enum(['png', 'jpeg']),
+    fullPage: zod.boolean(),
+    byteLength: zod.number().int(),
+    filename: zod.string().optional(),
+    attached: zod.boolean().optional(),
+  }),
   schema: {
     format: zod
       .enum(['png', 'jpeg'])
@@ -53,6 +61,22 @@ export const screenshot = defineTool({
       ),
   },
   handler: async (request, response, context) => {
+    if (
+      request.params.format === 'png' &&
+      request.params.quality !== undefined
+    ) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'quality is only supported when format="jpeg".',
+      );
+    }
+    if (request.params.confirmOverwrite && !request.params.filePath) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'confirmOverwrite requires filePath.',
+      );
+    }
+
     const page = context.getSelectedPage();
 
     const format = request.params.format;

@@ -49,7 +49,6 @@ content is kept for human-readable compatibility.
 **Parameters:**
 
 - **button** (enum: "left", "middle", "right") _(optional)_: Mouse button. Defaults to left.
-- **confirm** (boolean) _(optional)_: Must be true to authorize this specific click because it can submit data, navigate, or trigger external side effects.
 - **index** (integer) _(optional)_: Explicit zero-based match index. Required when the selector matches more than one element.
 - **modifiers** (array) _(optional)_: Optional keyboard modifiers held during the click.
 - **selector** (string) **(required)**: CSS selector evaluated only in the currently selected frame. Use [`select_frame`](#select_frame) first when the target is inside an iframe.
@@ -63,6 +62,7 @@ content is kept for human-readable compatibility.
 
 **Parameters:**
 
+- **referer** (string) _(optional)_: Optional Referer header value for type=url. Omit to send no spoofed Referer. Invalid for back, forward, or reload.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 - **type** (enum: "url", "back", "forward", "reload") _(optional)_: Navigation action for the selected page: url, back, forward, or reload. Use type=url together with url; omit type only when url is provided.
 - **url** (string) _(optional)_: Target URL for type=url. Do not pass it for back, forward, or reload.
@@ -75,6 +75,7 @@ content is kept for human-readable compatibility.
 
 **Parameters:**
 
+- **referer** (string) _(optional)_: Optional Referer header value sent with the navigation request. Omit to send no spoofed Referer.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 - **url** (string) **(required)**: Absolute URL to load in a separate or reusable blank page. Use [`navigate_page`](#navigate_page) instead when the current selected page should be reused.
 
@@ -101,7 +102,6 @@ content is kept for human-readable compatibility.
 **Parameters:**
 
 - **clearBrowserCache** (boolean) _(optional)_: Also clear the browser-wide HTTP cache. Leave false for site-scoped replay cleanup. Setting true has a wider global effect on every page and origin in this browser, not only the selected page or its frame origins.
-- **confirm** (boolean) _(optional)_: Must be true to irreversibly delete cookies affecting the selected page's HTTP(S) frames, persistent storage for those frame origins, and HTTP(S) frame sessionStorage. This confirms state reset for replay, not inspection.
 
 ---
 
@@ -111,9 +111,7 @@ content is kept for human-readable compatibility.
 
 **Description:** Discard captured HTTP(S) evidence for the currently selected page after confirm=true. Use this immediately before reproducing an action when a clean network capture window is needed; do not use it to reset login, cookies, cache, or other browser state. It irreversibly clears the in-memory request queue, cached response bodies, and initiator maps only. Browser cookies, HTTP cache, origin storage, and WebSocket connections/messages are unchanged; use [`clear_site_data`](#clear_site_data) for cookie and storage reset. New captures continue above the previous reqid high-water mark because reqids are never reused.
 
-**Parameters:**
-
-- **confirm** (boolean) _(optional)_: Must be true to irreversibly delete the selected page's captured request history, response-body cache, and initiator evidence. This confirms capture cleanup, not browser-state cleanup.
+**Parameters:** None
 
 ---
 
@@ -146,7 +144,7 @@ content is kept for human-readable compatibility.
 - **cookieName** (string) _(optional)_: Trace an exact cookie name in response Set-Cookie headers. Use this when asked where, when, or by which response a cookie was created, refreshed, rotated, overwritten, or deleted, including HttpOnly cookies and cookies carrying Secure or SameSite attributes. Matching setter responses are returned oldest-first with reqids and use pageSize/pageIdx. Export outputPart="responseHeaders" for a returned reqid to inspect the complete value and Path, Domain, HttpOnly, Secure, SameSite, Expires, or Max-Age attributes. This mode does not search outbound Cookie request headers.
 - **methods** (array) _(optional)_: Filter requests by HTTP method (the request verb). Matched case-insensitively. Pass one or more of GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS; multiple values are OR-ed (e.g. ["POST"] shows only POSTs, ["GET","POST"] shows both). Use this to hunt for submissions (POST/PUT/PATCH) versus reads (GET). This is the HTTP verb, distinct from resourceTypes which filters by resource category (xhr, document, ...). When omitted or empty, methods are not filtered.
 - **outputFile** (string) _(optional)_: With reqid, save selected network data to a local file. Use export instead of bounded inline details for complete Set-Cookie headers, exact bytes, large or binary bodies, long query payloads, replay/signature inputs, or external decoding. Absolute paths and paths relative to the current working directory are supported. The response reports the resolved absolute path; use it with [`evaluate_script`](#evaluate_script) localFilePath for browser-side processing. Subject to --allowedRoots when configured.
-- **outputPart** (enum: "all", "responseHeaders", "responseBody", "requestBody", "queryParams") _(optional)_: Select what outputFile receives for the chosen reqid. Use "responseHeaders" for complete cookie attributes and repeated Set-Cookie headers, "responseBody" for raw response bytes, "requestBody" for captured request bytes, "queryParams" for parsed URL parameters, or "all" for a JSON bundle of metadata, headers, query parameters, and body content/metadata. Defaults to "all".
+- **outputPart** (enum: "all", "responseHeaders", "responseBody", "requestBody", "queryParams") _(optional)_: Select what outputFile receives for the chosen reqid. Use "responseHeaders" for complete cookie attributes and repeated Set-Cookie headers, "responseBody" for raw response bytes, "requestBody" for captured request bytes, "queryParams" for parsed URL parameters, or "all" for a JSON bundle of metadata, headers, query parameters, and body content/metadata. Defaults to "all" when outputFile is set.
 - **pageIdx** (integer) _(optional)_: Zero-based page to return in request-list or cookie-flow mode. Omit it for the first page.
 - **pageSize** (integer) _(optional)_: Maximum requests or Set-Cookie updates per page in list or cookie-flow mode. Defaults to 20.
 - **reqid** (integer) _(optional)_: Inspect one captured request by the reqid returned by request-list or cookie-flow mode. Omit it to list/filter requests or trace cookie setters. Add outputFile when exact, complete, or large data is needed.
@@ -163,12 +161,11 @@ content is kept for human-readable compatibility.
 
 **Parameters:**
 
-- **confirm** (boolean) _(optional)_: Must be true to authorize this exact arbitrary-code evaluation, which may mutate page state, send requests, or cause external side effects. Prefer a read-only expression when inspection is sufficient.
-- **confirmOverwrite** (boolean) _(optional)_: Set true only to authorize replacing an existing outputFile. A new file does not require overwrite confirmation.
-- **frameIndex** (integer) _(optional)_: Paused mode only: zero-based call frame from [`get_paused_info`](#get_paused_info) (default: top frame). The index and its callFrameId expire after any [`step`](#step) or resume.
-- **function** (string) **(required)**: JavaScript function declaration invoked by the tool, for example `() => document.title` or `async () => await Promise.resolve(location.href)`. Return JSON-serializable data; ArrayBuffer/typed arrays require outputFile for exact bytes. With localFilePath, accept `async ({localFile}) => ...` and read localFile.text for UTF-8 or localFile.base64 for exact bytes. Keep the function focused; use mainWorld=true only when page-defined globals are required.
+- **confirmOverwrite** (boolean) _(optional)_: Must be true to overwrite an existing outputFile. Invalid unless outputFile is provided.
+- **frameIndex** (integer) _(optional)_: Paused mode only: zero-based call frame index from [`get_paused_info`](#get_paused_info) (default: 0 while paused). Invalid while execution is running.
+- **function** (string) **(required)**: JavaScript function declaration invoked by the tool, for example `() => document.title` or `async () => await Promise.resolve(location.href)`. Return JSON-serializable data; ArrayBuffer/typed arrays require outputFile for exact bytes. With localFilePath, accept `async ({localFile}) => ...` and read localFile.text for UTF-8 or localFile.base64 for exact bytes.
 - **localFilePath** (string) _(optional)_: Absolute path to one host file passed as localFile; the browser never reads the path directly. Running-page input is limited to 10 MiB, while paused call-frame input remains limited to 512 KiB. Relative paths, file:// URLs, globs, ~, and directories are rejected, access is subject to --allowedRoots, and file contents may expose sensitive host data.
-- **mainWorld** (boolean) _(optional)_: Running-page mode only: false uses the selected frame's isolated context; true uses that frame's page main world to access application-defined globals. When execution is paused, evaluation always targets frameIndex and this option is ignored.
+- **mainWorld** (boolean) _(optional)_: Running-page mode only: false (default) uses the selected frame's isolated world; true uses its page main world. Invalid while execution is paused.
 - **outputFile** (string) _(optional)_: Save the exact result locally instead of returning bounded inline content. JSON-serializable values are written as JSON text and ArrayBuffer/typed arrays as raw bytes; the returned filename is resolved and subject to --allowedRoots.
 
 ---
@@ -217,9 +214,9 @@ content is kept for human-readable compatibility.
 
 **Parameters:**
 
-- **frameIndex** (integer) _(optional)_: Zero-based frame from this pause whose scopes should be read (default: top frame). Frame indices change after a [`step`](#step) and expire on resume.
-- **includeScopes** (boolean) _(optional)_: Include bounded variables from the selected call frame (default: true). Set false when only the stack and source locations are needed.
-- **maxScopeDepth** (integer) _(optional)_: Scope categories to include for frameIndex (default: 2): 1 reads arguments/locals, 2 also reads closures, and 3+ includes other non-global scopes. Increase only when the needed value is absent.
+- **frameIndex** (integer) _(optional)_: Zero-based call frame index whose scopes are read (default: 0 when includeScopes=true). Invalid when includeScopes=false.
+- **includeScopes** (boolean) _(optional)_: Include bounded variables from the selected call frame (default: true). Set false to return only the call stack and pause metadata.
+- **maxScopeDepth** (integer) _(optional)_: Scope depth for frameIndex (default: 2 when includeScopes=true): 1=local, 2=+closure, 3+=other non-global scopes. Invalid when includeScopes=false.
 
 ---
 
@@ -240,7 +237,7 @@ content is kept for human-readable compatibility.
 **Parameters:**
 
 - **endLine** (integer) _(optional)_: Inclusive 1-based end line for a bounded multi-line snippet. Omit both line bounds and use offset/length for a minified single-line bundle.
-- **length** (integer) _(optional)_: Maximum characters to return from offset (default: 1000). This is ignored unless offset is provided.
+- **length** (integer) _(optional)_: Maximum characters to return from offset (default: 1000 when offset is provided). Invalid unless offset is provided.
 - **offset** (integer) _(optional)_: Zero-based character offset into the original source. Use for a bounded read of minified single-line code when line ranges would be too large.
 - **scriptId** (string) _(optional)_: Debugger-context-scoped script ID from [`list_scripts`](#list_scripts), [`search_in_sources`](#search_in_sources), or paused information. Required for unnamed inline/eval scripts, but invalid after reload, navigation, or debugger target/frame change; prefer url for external scripts.
 - **startLine** (integer) _(optional)_: Inclusive 1-based start line, typically copied from [`search_in_sources`](#search_in_sources) or paused information. Use with endLine for normal multi-line source.
@@ -289,8 +286,7 @@ content is kept for human-readable compatibility.
 
 - **action** (enum: "remove_code", "remove_xhr", "remove_all") **(required)**: Required removal mode: remove_code needs breakpointId, remove_xhr needs url, and remove_all removes both kinds.
 - **breakpointId** (string) _(optional)_: Current breakpoint ID returned by [`set_breakpoint_on_text`](#set_breakpoint_on_text) or [`list_breakpoints`](#list_breakpoints). Used only with action="remove_code"; list again after a debugger/page-session rebuild because restoration may assign a new ID.
-- **confirm** (boolean) _(optional)_: Must be true to authorize the selected removal action. This does not authorize or trigger resuming execution.
-- **url** (string) _(optional)_: Exact URL substring pattern previously passed to [`break_on_xhr`](#break_on_xhr) or returned by [`list_breakpoints`](#list_breakpoints). Used only with action="remove_xhr".
+- **url** (string) _(optional)_: Exact URL substring pattern previously passed to [`break_on_xhr`](#break_on_xhr) or returned by [`list_breakpoints`](#list_breakpoints) (may be empty string if set with ""). Used only with action="remove_xhr".
 
 ---
 
@@ -317,8 +313,8 @@ content is kept for human-readable compatibility.
 - **caseSensitive** (boolean) _(optional)_: Match case exactly when true. Leave false for discovery; set true when choosing exact code text for a breakpoint.
 - **excludeMinified** (boolean) _(optional)_: Skip sources with very long lines when true. Keep the default false for reverse engineering because relevant code often exists only in compressed bundles.
 - **isRegex** (boolean) _(optional)_: Interpret query as a regular expression when true. Leave false for literal endpoint, token, and code-text searches.
-- **maxLineLength** (integer) _(optional)_: Maximum characters in each matched-line preview (default: 150). Use [`get_script_source`](#get_script_source) rather than a very large preview when surrounding context is needed.
-- **maxResults** (integer) _(optional)_: Maximum matches to return (default: 30). Narrow with urlFilter before increasing this for common text.
+- **maxLineLength** (integer) _(optional)_: Maximum characters in each matched-line preview (default: 150).
+- **maxResults** (integer) _(optional)_: Maximum matches to return (default: 30).
 - **query** (string) **(required)**: Source text to locate, or a regular-expression pattern when isRegex=true. Prefer a distinctive function name, endpoint, property, or literal that can also anchor [`set_breakpoint_on_text`](#set_breakpoint_on_text).
 - **urlFilter** (string) _(optional)_: Case-insensitive script-URL substring used to narrow matches to a known bundle or domain. It excludes unnamed inline/eval scripts.
 

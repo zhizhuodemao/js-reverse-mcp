@@ -48,7 +48,6 @@ test('evaluate_script mainWorld directly targets the selected frame main world',
   await evaluateScript.handler(
     {
       params: {
-        confirm: true,
         function: '() => window.pageDefinedValue',
         mainWorld: true,
         confirmOverwrite: false,
@@ -57,6 +56,7 @@ test('evaluate_script mainWorld directly targets the selected frame main world',
     createResponse(lines) as never,
     {
       debuggerContext: debugger_,
+      terminateExecution: async () => undefined,
       getSelectedFrame: () => frame,
     } as never,
   );
@@ -95,9 +95,7 @@ test('evaluate_script unwraps settled async values in a paused call frame', asyn
   await evaluateScript.handler(
     {
       params: {
-        confirm: true,
         function: 'async () => await Promise.resolve(43)',
-        mainWorld: false,
         confirmOverwrite: false,
       },
     },
@@ -117,7 +115,6 @@ test('evaluate_script terminates active Runtime work when cancelled', async () =
   const call = evaluateScript.handler(
     {
       params: {
-        confirm: true,
         function: 'async () => 1',
         mainWorld: true,
         confirmOverwrite: false,
@@ -127,11 +124,11 @@ test('evaluate_script terminates active Runtime work when cancelled', async () =
     createResponse([]) as never,
     {
       debuggerContext: {
-        isEnabled: () => true,
+        isEnabled: () => false,
         isPaused: () => false,
-        terminateExecution: async () => {
-          terminateCalls++;
-        },
+      },
+      terminateExecution: async () => {
+        terminateCalls++;
       },
       getSelectedFrame: () => ({
         evaluate: () => evaluation.promise,
@@ -156,7 +153,6 @@ test('evaluate_script accepts a running-page local file at the 10 MiB limit', as
     await evaluateScript.handler(
       {
         params: {
-          confirm: true,
           function: '({localFile}) => localFile.size',
           mainWorld: true,
           confirmOverwrite: false,
@@ -166,10 +162,10 @@ test('evaluate_script accepts a running-page local file at the 10 MiB limit', as
       createResponse([]) as never,
       {
         debuggerContext: {
-          isEnabled: () => true,
+          isEnabled: () => false,
           isPaused: () => false,
-          terminateExecution: async () => undefined,
         },
+        terminateExecution: async () => undefined,
         getSelectedFrame: () => ({
           evaluate: async (value: string) => {
             expression = value;
@@ -196,7 +192,6 @@ test('evaluate_script rejects a local file larger than 10 MiB', async () => {
       evaluateScript.handler(
         {
           params: {
-            confirm: true,
             function: '({localFile}) => localFile.size',
             mainWorld: true,
             confirmOverwrite: false,
@@ -204,7 +199,12 @@ test('evaluate_script rejects a local file larger than 10 MiB', async () => {
           },
         },
         createResponse([]) as never,
-        {} as never,
+        {
+          debuggerContext: {
+            isEnabled: () => false,
+            isPaused: () => false,
+          },
+        } as never,
       ),
       (error: unknown) =>
         error instanceof ToolError &&
@@ -214,4 +214,42 @@ test('evaluate_script rejects a local file larger than 10 MiB', async () => {
   } finally {
     await fs.rm(root, {recursive: true, force: true});
   }
+});
+
+test('evaluate_script rejects frameIndex when running and mainWorld when paused', async () => {
+  await assert.rejects(
+    evaluateScript.handler(
+      {
+        params: {
+          function: '() => 1',
+          frameIndex: 0,
+          confirmOverwrite: false,
+        },
+      },
+      createResponse([]) as never,
+      {
+        debuggerContext: {isEnabled: () => false, isPaused: () => false},
+      } as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError && error.code === 'PRECONDITION_FAILED',
+  );
+
+  await assert.rejects(
+    evaluateScript.handler(
+      {
+        params: {
+          function: '() => 1',
+          mainWorld: true,
+          confirmOverwrite: false,
+        },
+      },
+      createResponse([]) as never,
+      {
+        debuggerContext: {isEnabled: () => true, isPaused: () => true},
+      } as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+  );
 });

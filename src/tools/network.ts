@@ -153,9 +153,9 @@ export const listNetworkRequests = defineTool({
       ),
     outputPart: zod
       .enum(NETWORK_EXPORT_PARTS)
-      .default('all')
+      .optional()
       .describe(
-        'Select what outputFile receives for the chosen reqid. Use "responseHeaders" for complete cookie attributes and repeated Set-Cookie headers, "responseBody" for raw response bytes, "requestBody" for captured request bytes, "queryParams" for parsed URL parameters, or "all" for a JSON bundle of metadata, headers, query parameters, and body content/metadata. Defaults to "all".',
+        'Select what outputFile receives for the chosen reqid. Use "responseHeaders" for complete cookie attributes and repeated Set-Cookie headers, "responseBody" for raw response bytes, "requestBody" for captured request bytes, "queryParams" for parsed URL parameters, or "all" for a JSON bundle of metadata, headers, query parameters, and body content/metadata. Defaults to "all" when outputFile is set.',
       ),
   },
   handler: async (request, response, context) => {
@@ -163,6 +163,32 @@ export const listNetworkRequests = defineTool({
       throw new ToolError(
         'INVALID_ARGUMENT',
         'outputFile requires reqid. First call list_network_requests without outputFile to find the request id, then re-run with reqid and outputFile.',
+      );
+    }
+    if (!request.params.outputFile && request.params.outputPart !== undefined) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'outputPart requires outputFile.',
+      );
+    }
+    if (!request.params.outputFile && request.params.confirmOverwrite) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'confirmOverwrite requires outputFile.',
+      );
+    }
+    if (
+      request.params.reqid !== undefined &&
+      (request.params.methods !== undefined ||
+        request.params.resourceTypes !== undefined ||
+        request.params.urlFilter !== undefined ||
+        request.params.cookieName !== undefined ||
+        request.params.pageSize !== undefined ||
+        request.params.pageIdx !== undefined)
+    ) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'reqid cannot be combined with list/filter parameters (methods, resourceTypes, urlFilter, cookieName, pageSize, pageIdx).',
       );
     }
 
@@ -181,7 +207,8 @@ export const listNetworkRequests = defineTool({
         const networkRequest = context.getNetworkRequestById(
           request.params.reqid,
         );
-        const outputPart = request.params.outputPart as NetworkExportPart;
+        const outputPart = (request.params.outputPart ??
+          'all') as NetworkExportPart;
         const exported = await exportNetworkRequestPart(
           networkRequest,
           outputPart,
@@ -266,21 +293,12 @@ export const clearNetworkRequests = defineTool({
     destructiveHint: true,
     idempotentHint: true,
   },
-  schema: {
-    confirm: zod
-      .boolean()
-      .default(false)
-      .describe(
-        "Must be true to irreversibly delete the selected page's captured request history, response-body cache, and initiator evidence. This confirms capture cleanup, not browser-state cleanup.",
-      ),
-  },
-  handler: async (request, response, context) => {
-    if (!request.params.confirm) {
-      throw new ToolError(
-        'CONFIRMATION_REQUIRED',
-        'clear_network_requests requires confirm=true because the captured request history cannot be restored.',
-      );
-    }
+  outputSchema: createToolOutputSchema({
+    requestCount: zod.number().int(),
+    reclaimedBytes: zod.number().int(),
+  }),
+  schema: {},
+  handler: async (_request, response, context) => {
     const {requestCount, reclaimedBytes} = context.clearNetworkRequests();
     response.appendResponseLine(
       `Cleared ${requestCount} network request${

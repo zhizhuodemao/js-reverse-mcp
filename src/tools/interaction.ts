@@ -47,12 +47,6 @@ export const clickElement = defineTool({
       .optional(),
   }),
   schema: {
-    confirm: zod
-      .boolean()
-      .default(false)
-      .describe(
-        'Must be true to authorize this specific click because it can submit data, navigate, or trigger external side effects.',
-      ),
     selector: zod
       .string()
       .trim()
@@ -79,12 +73,6 @@ export const clickElement = defineTool({
     ...timeoutSchema,
   },
   handler: async (request, response, context) => {
-    if (!request.params.confirm) {
-      throw new ToolError(
-        'CONFIRMATION_REQUIRED',
-        'click_element requires confirm=true because clicking can trigger external side effects.',
-      );
-    }
     const frame = context.getSelectedFrame();
     const matches = frame.locator(`css=${request.params.selector}`);
     // Resolve one snapshot of handles. Counting and then acting through a

@@ -33,6 +33,10 @@ export const removeBreakpoint = defineTool({
     idempotentHint: true,
   },
   capabilities: ['debugger'],
+  outputSchema: createToolOutputSchema({
+    action: zod.enum(['remove_code', 'remove_xhr', 'remove_all']),
+    removed: zod.record(zod.string(), zod.unknown()),
+  }),
   schema: {
     action: zod
       .enum(['remove_code', 'remove_xhr', 'remove_all'])
@@ -49,13 +53,7 @@ export const removeBreakpoint = defineTool({
       .string()
       .optional()
       .describe(
-        'Exact URL substring pattern previously passed to break_on_xhr or returned by list_breakpoints. Used only with action="remove_xhr".',
-      ),
-    confirm: zod
-      .boolean()
-      .default(false)
-      .describe(
-        'Must be true to authorize the selected removal action. This does not authorize or trigger resuming execution.',
+        'Exact URL substring pattern previously passed to break_on_xhr or returned by list_breakpoints (may be empty string if set with ""). Used only with action="remove_xhr".',
       ),
   },
   handler: async (request, response, context) => {
@@ -63,14 +61,7 @@ export const removeBreakpoint = defineTool({
 
     requireDebuggerEnabled(debugger_);
 
-    const {action, breakpointId, url, confirm} = request.params;
-
-    if (!confirm) {
-      throw new ToolError(
-        'CONFIRMATION_REQUIRED',
-        'remove_breakpoint requires confirm=true.',
-      );
-    }
+    const {action, breakpointId, url} = request.params;
 
     try {
       if (action === 'remove_code') {
@@ -78,6 +69,12 @@ export const removeBreakpoint = defineTool({
           throw new ToolError(
             'INVALID_ARGUMENT',
             'action=remove_code requires breakpointId.',
+          );
+        }
+        if (url !== undefined) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            'url is not valid with action=remove_code.',
           );
         }
         // Remove a single code breakpoint by ID
@@ -88,10 +85,16 @@ export const removeBreakpoint = defineTool({
           removed: {kind: 'code', breakpointId},
         });
       } else if (action === 'remove_xhr') {
-        if (!url) {
+        if (url === undefined) {
           throw new ToolError(
             'INVALID_ARGUMENT',
             'action=remove_xhr requires url.',
+          );
+        }
+        if (breakpointId !== undefined) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            'breakpointId is not valid with action=remove_xhr.',
           );
         }
         // Remove a single XHR breakpoint by URL
@@ -102,6 +105,12 @@ export const removeBreakpoint = defineTool({
           removed: {kind: 'xhr', url},
         });
       } else {
+        if (breakpointId !== undefined || url !== undefined) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            'action=remove_all does not accept breakpointId or url.',
+          );
+        }
         // Remove all breakpoints (code + XHR)
         const codeCount = debugger_.getBreakpoints().length;
         const xhrCount = debugger_.getXHRBreakpoints().length;
@@ -255,6 +264,13 @@ export const setBreakpointOnText = defineTool({
     readOnlyHint: false,
   },
   capabilities: ['debugger'],
+  outputSchema: createToolOutputSchema({
+    breakpointId: zod.string(),
+    url: zod.string(),
+    lineNumber: zod.number().int(),
+    columnNumber: zod.number().int(),
+    condition: zod.string().nullable(),
+  }),
   schema: {
     text: zod
       .string()
@@ -415,6 +431,10 @@ export const breakOnXhr = defineTool({
     readOnlyHint: false,
   },
   capabilities: ['debugger'],
+  outputSchema: createToolOutputSchema({
+    kind: zod.literal('xhr'),
+    urlPattern: zod.string(),
+  }),
   schema: {
     url: zod
       .string()

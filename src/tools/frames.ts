@@ -38,7 +38,6 @@ export const selectFrame = defineTool({
     category: ToolCategory.DEBUGGING,
     readOnlyHint: false,
   },
-  capabilities: ['debugger'],
   outputSchema: createToolOutputSchema({
     frames: zod
       .array(

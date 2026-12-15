@@ -122,6 +122,7 @@ export type Context = Readonly<{
   closePage(pageIdx: number): Promise<void>;
   selectPage(page: Page): Promise<void>;
   stopPageLoading(page: Page): Promise<void>;
+  terminateExecution(): Promise<void>;
   reinitDebugger(): Promise<void>;
   saveTemporaryFile(
     data: Uint8Array<ArrayBufferLike>,

@@ -8,7 +8,7 @@ import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
 
 import {ToolCategory} from './categories.js';
-import {defineTool} from './ToolDefinition.js';
+import {createToolOutputSchema, defineTool} from './ToolDefinition.js';
 
 function getHttpUrl(value: string): URL | undefined {
   try {
@@ -49,13 +49,19 @@ export const clearSiteData = defineTool({
     destructiveHint: true,
     idempotentHint: true,
   },
+  outputSchema: createToolOutputSchema({
+    origin: zod.string(),
+    url: zod.string(),
+    cookieScopesCleared: zod.number().int(),
+    cookieScopesFailed: zod.number().int(),
+    browserCacheCleared: zod.boolean(),
+    storageOriginsCleared: zod.array(zod.string()),
+    storageOriginsFailed: zod.array(zod.string()),
+    sessionStorageFramesCleared: zod.array(zod.string()),
+    sessionStorageFramesFailed: zod.array(zod.string()),
+    warnings: zod.array(zod.string()),
+  }),
   schema: {
-    confirm: zod
-      .boolean()
-      .default(false)
-      .describe(
-        "Must be true to irreversibly delete cookies affecting the selected page's HTTP(S) frames, persistent storage for those frame origins, and HTTP(S) frame sessionStorage. This confirms state reset for replay, not inspection.",
-      ),
     clearBrowserCache: zod
       .boolean()
       .optional()
@@ -65,12 +71,6 @@ export const clearSiteData = defineTool({
       ),
   },
   handler: async (request, response, context) => {
-    if (!request.params.confirm) {
-      throw new ToolError(
-        'CONFIRMATION_REQUIRED',
-        'clear_site_data requires confirm=true because cookies and site storage cannot be restored.',
-      );
-    }
     const debugger_ = context.debuggerContext;
     if (debugger_.isEnabled() && debugger_.isPaused()) {
       throw new ToolError(

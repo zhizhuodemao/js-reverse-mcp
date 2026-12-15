@@ -46,9 +46,9 @@ test('search_in_sources centers structured previews around matches in minified l
   assert.ok(match.lineContent.length <= params.maxLineLength + 6);
 });
 
-test('get_script_source populates structured preview metadata on the 1000/1001-char line boundary', async () => {
-  const exact1000 = `//${'a'.repeat(998)}`;
-  const exact1001 = `//${'b'.repeat(999)}`;
+test('get_script_source populates structured preview metadata on the 4000/4001-char line boundary', async () => {
+  const exact4000 = `//${'a'.repeat(3998)}`;
+  const exact4001 = `//${'b'.repeat(3999)}`;
 
   const runRead = async (source: string) => {
     const structured: Record<string, unknown> = {};
@@ -75,25 +75,25 @@ test('get_script_source populates structured preview metadata on the 1000/1001-c
     return structured;
   };
 
-  const full = await runRead(exact1000);
-  assert.equal(full.source, exact1000);
+  const full = await runRead(exact4000);
+  assert.equal(full.source, exact4000);
   assert.equal(full.truncated, undefined);
 
-  const truncated = await runRead(exact1001);
+  const truncated = await runRead(exact4001);
   assert.deepEqual(truncated, {
     scriptId: 's-1',
     sourceType: 'javascript',
     startLine: 1,
     endLine: 1,
     totalLines: 1,
-    totalChars: 1001,
+    totalChars: 4001,
     lineOffset: 0,
-    source: `${exact1001.substring(0, 1000)}...`,
+    source: `${exact4001.substring(0, 4000)}...`,
     truncated: true,
   });
 });
 
-test('get_script_source rejects invalid line, offset, and length bounds', async () => {
+test('get_script_source rejects invalid line, offset, length, and conflicting selector bounds', async () => {
   const schema = zod.object(getScriptSource.schema);
   assert.throws(() => schema.parse({scriptId: '1', startLine: 0}));
   assert.throws(() => schema.parse({scriptId: '1', endLine: 0}));
@@ -102,23 +102,31 @@ test('get_script_source rejects invalid line, offset, and length bounds', async 
   assert.throws(() => schema.parse({scriptId: '1', offset: 20, length: -10}));
   assert.equal(schema.parse({scriptId: '1', offset: 0}).offset, 0);
 
-  await assert.rejects(
-    getScriptSource.handler(
-      {
-        params: schema.parse({scriptId: '1', startLine: 5, endLine: 2}),
-      },
-      {
-        appendResponseLine: () => undefined,
-        setStructuredContent: () => undefined,
-      } as never,
-      {
-        debuggerContext: {
-          isEnabled: () => true,
-          getScriptSource: async () => ({scriptSource: 'a\nb\nc\nd\ne\n'}),
-        },
-      } as never,
-    ),
-    (error: unknown) =>
-      error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
-  );
+  const ctx = {
+    debuggerContext: {
+      isEnabled: () => true,
+      getScriptSource: async () => ({scriptSource: 'a\nb\nc\nd\ne\n'}),
+    },
+  } as never;
+  const noopRes = {
+    appendResponseLine: () => undefined,
+    setStructuredContent: () => undefined,
+  } as never;
+
+  for (const invalidParams of [
+    {scriptId: '1', startLine: 5, endLine: 2},
+    {url: 'https://example.test/a.js', scriptId: '1'},
+    {scriptId: '1', offset: 0, startLine: 1},
+    {scriptId: '1', length: 500},
+  ]) {
+    await assert.rejects(
+      getScriptSource.handler(
+        {params: schema.parse(invalidParams)},
+        noopRes,
+        ctx,
+      ),
+      (error: unknown) =>
+        error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+    );
+  }
 });

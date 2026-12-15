@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {zod} from '../../src/third_party/index.js';
+import {ToolError} from '../../src/ToolError.js';
 import {getRequestInitiator} from '../../src/tools/execution.js';
 import {listNetworkRequests} from '../../src/tools/network.js';
 import {getWebSocketMessages} from '../../src/tools/websocket.js';
@@ -29,11 +30,27 @@ test('positive integer resource IDs reject 0, negatives, and decimals while allo
   assert.equal(initiatorSchema.parse({requestId: 1}).requestId, 1);
 });
 
-test('outputPart defaults to "all" when omitted', () => {
-  // Regression: ".default('all').optional()" let undefined short-circuit the
-  // default, so omitting outputPart produced undefined and crashed the export.
+test('list_network_requests rejects incompatible mode parameter combinations', async () => {
   const schema = zod.object(listNetworkRequests.schema);
-  const parsed = schema.parse({reqid: 1, outputFile: '/tmp/x.json'});
+  const noopRes = {
+    appendResponseLine: () => undefined,
+    setStructuredContent: () => undefined,
+  } as never;
 
-  assert.equal(parsed.outputPart, 'all');
+  for (const invalid of [
+    {outputPart: 'responseBody'},
+    {confirmOverwrite: true},
+    {reqid: 1, urlFilter: '/api'},
+    {reqid: 1, cookieName: 'sid'},
+  ]) {
+    await assert.rejects(
+      listNetworkRequests.handler(
+        {params: schema.parse(invalid)},
+        noopRes,
+        {} as never,
+      ),
+      (error: unknown) =>
+        error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+    );
+  }
 });

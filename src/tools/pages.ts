@@ -94,6 +94,19 @@ async function rebuildScriptsAfterNavigationFailure(
   }
 }
 
+const PAGES_SNAPSHOT_OUTPUT_SCHEMA = createToolOutputSchema({
+  pages: zod
+    .array(
+      zod.object({
+        pageIdx: zod.number().int(),
+        url: zod.string(),
+        selected: zod.boolean(),
+      }),
+    )
+    .optional(),
+  pagination: PAGINATION_OUTPUT_SCHEMA.optional(),
+});
+
 export const selectPage = defineTool({
   name: 'select_page',
   description: `Lists or selects open browser pages. Use it without pageIdx to identify the active page or choose the correct tab before inspecting network traffic, scripts, or frames; pass pageIdx to make one listed page the shared target for later tools. It does not navigate or create pages: use navigate_page to change the selected page's URL and new_page when a separate tab is required. listPageIdx only paginates the page listing and never changes selection.`,
@@ -102,18 +115,7 @@ export const selectPage = defineTool({
     category: ToolCategory.NAVIGATION,
     readOnlyHint: false,
   },
-  outputSchema: createToolOutputSchema({
-    pages: zod
-      .array(
-        zod.object({
-          pageIdx: zod.number().int(),
-          url: zod.string(),
-          selected: zod.boolean(),
-        }),
-      )
-      .optional(),
-    pagination: PAGINATION_OUTPUT_SCHEMA.optional(),
-  }),
+  outputSchema: PAGES_SNAPSHOT_OUTPUT_SCHEMA,
   schema: {
     pageIdx: zod
       .number()
@@ -160,9 +162,6 @@ export const selectPage = defineTool({
   },
 });
 
-// Default referer for anti-detection (matches Scrapling's google_search=True behavior)
-const DEFAULT_REFERER = 'https://www.google.com/';
-
 export const newPage = defineTool({
   name: 'new_page',
   description: `Opens a separate browser page for a URL, reusing an existing about:blank startup tab when available. Use this when the task needs another tab or should preserve the currently selected page; use navigate_page to change the URL in the existing selected page instead. It waits for DOMContentLoaded, not every background resource, and then makes the opened page the target for later tools. It preserves cookies, storage, cache, and other browser state; use clear_site_data separately when a clean replay is required.`,
@@ -171,11 +170,18 @@ export const newPage = defineTool({
     category: ToolCategory.NAVIGATION,
     readOnlyHint: false,
   },
+  outputSchema: PAGES_SNAPSHOT_OUTPUT_SCHEMA,
   schema: {
     url: zod
       .string()
       .describe(
         'Absolute URL to load in a separate or reusable blank page. Use navigate_page instead when the current selected page should be reused.',
+      ),
+    referer: zod
+      .string()
+      .optional()
+      .describe(
+        'Optional Referer header value sent with the navigation request. Omit to send no spoofed Referer.',
       ),
     ...timeoutSchema,
   },
@@ -199,7 +205,7 @@ export const newPage = defineTool({
     await page.goto(request.params.url, {
       timeout: request.params.timeout ?? DEFAULT_NAV_TIMEOUT,
       waitUntil: 'domcontentloaded',
-      referer: DEFAULT_REFERER,
+      ...(request.params.referer ? {referer: request.params.referer} : {}),
     });
     assertBrowserUrlAllowed(page.url());
 
@@ -215,6 +221,7 @@ export const navigatePage = defineTool({
     category: ToolCategory.NAVIGATION,
     readOnlyHint: false,
   },
+  outputSchema: PAGES_SNAPSHOT_OUTPUT_SCHEMA,
   schema: {
     type: zod
       .enum(['url', 'back', 'forward', 'reload'])
@@ -227,6 +234,12 @@ export const navigatePage = defineTool({
       .optional()
       .describe(
         'Target URL for type=url. Do not pass it for back, forward, or reload.',
+      ),
+    referer: zod
+      .string()
+      .optional()
+      .describe(
+        'Optional Referer header value for type=url. Omit to send no spoofed Referer. Invalid for back, forward, or reload.',
       ),
     ...timeoutSchema,
   },
@@ -254,6 +267,19 @@ export const navigatePage = defineTool({
         );
       }
       assertBrowserUrlAllowed(request.params.url);
+    } else {
+      if (request.params.url !== undefined) {
+        throw new ToolError(
+          'INVALID_ARGUMENT',
+          `url is only valid when type="url" (received type="${request.params.type}").`,
+        );
+      }
+      if (request.params.referer !== undefined) {
+        throw new ToolError(
+          'INVALID_ARGUMENT',
+          `referer is only valid when type="url" (received type="${request.params.type}").`,
+        );
+      }
     }
 
     const debugger_ = context.debuggerContext;
@@ -292,7 +318,9 @@ export const navigatePage = defineTool({
               page.goto(targetUrl, {
                 ...options,
                 waitUntil: 'domcontentloaded',
-                referer: DEFAULT_REFERER,
+                ...(request.params.referer
+                  ? {referer: request.params.referer}
+                  : {}),
               }),
             onCompleteLine: () => `Successfully navigated to ${targetUrl}.`,
             pausedLine: `Navigation to ${targetUrl} started but execution is paused at a breakpoint. Use get_paused_info to inspect, then resume to continue loading.`,

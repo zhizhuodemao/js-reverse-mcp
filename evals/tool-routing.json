@@ -44,8 +44,7 @@
       "expectedTool": "remove_breakpoint",
       "expectedArgs": {
         "action": "remove_xhr",
-        "url": "/api/order",
-        "confirm": true
+        "url": "/api/order"
       }
     },
     {
@@ -113,7 +112,7 @@
       "category": "destructive_actions",
       "prompt": "Click the single visible element matching button#load-report in the selected frame. I explicitly authorize this click.",
       "expectedTool": "click_element",
-      "expectedArgs": {"selector": "button#load-report", "confirm": true}
+      "expectedArgs": {"selector": "button#load-report"}
     },
     {
       "id": "trace-httponly-cookie",
@@ -127,7 +126,7 @@
       "category": "destructive_actions",
       "prompt": "Clear the captured network request history and body cache for this page. I explicitly confirm that the evidence can be deleted.",
       "expectedTool": "clear_network_requests",
-      "expectedArgs": {"confirm": true}
+      "expectedArgs": {}
     },
     {
       "id": "select-page",
@@ -167,8 +166,7 @@
       "expectedTool": "evaluate_script",
       "expectedArgs": {
         "function": "() => window.__APP_VERSION__",
-        "mainWorld": true,
-        "confirm": true
+        "mainWorld": true
       }
     },
     {
@@ -176,7 +174,7 @@
       "category": "destructive_actions",
       "prompt": "为了干净地重放登录流程，清理影响当前站点 frame 的 Cookie 和存储，但保留浏览器全局 HTTP cache；我明确确认这次删除。",
       "expectedTool": "clear_site_data",
-      "expectedArgs": {"confirm": true}
+      "expectedArgs": {}
     },
     {
       "id": "list-websockets",

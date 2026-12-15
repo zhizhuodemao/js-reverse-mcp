@@ -19,6 +19,9 @@ import {
   paginationSchema,
 } from './ToolDefinition.js';
 
+const INLINE_SOURCE_LIMIT = 4000;
+const DEFAULT_OFFSET_LENGTH = 1000;
+
 /**
  * List all loaded JavaScript scripts in the current page.
  */
@@ -185,9 +188,8 @@ export const getScriptSource = defineTool({
       .int()
       .positive()
       .optional()
-      .default(1000)
       .describe(
-        'Maximum characters to return from offset (default: 1000). This is ignored unless offset is provided.',
+        'Maximum characters to return from offset (default: 1000 when offset is provided). Invalid unless offset is provided.',
       ),
   },
   handler: async (request, response, context) => {
@@ -203,6 +205,24 @@ export const getScriptSource = defineTool({
         'INVALID_ARGUMENT',
         'Either url or scriptId must be provided.',
       );
+    }
+    if (url && scriptId) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'Provide either url or scriptId, not both.',
+      );
+    }
+    if (
+      offset !== undefined &&
+      (startLine !== undefined || endLine !== undefined)
+    ) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'offset cannot be combined with startLine or endLine.',
+      );
+    }
+    if (length !== undefined && offset === undefined) {
+      throw new ToolError('INVALID_ARGUMENT', 'length requires offset.');
     }
 
     try {
@@ -244,8 +264,9 @@ export const getScriptSource = defineTool({
 
       // Character offset mode (for minified files)
       if (offset !== undefined) {
+        const effectiveLength = length ?? DEFAULT_OFFSET_LENGTH;
         const start = Math.max(0, offset);
-        const end = Math.min(source.length, start + length);
+        const end = Math.min(source.length, start + effectiveLength);
         const extract = source.substring(start, end);
 
         const prefix = start > 0 ? '...' : '';
@@ -286,22 +307,18 @@ export const getScriptSource = defineTool({
         const selectedLines = lines.slice(start, end);
         const content = selectedLines.join('\n');
 
-        // If the selected range is too large, it's likely minified — suggest offset mode
-        if (content.length > 1000) {
+        // If the selected range is too large, it's likely minified — truncate with offset metadata
+        if (content.length > INLINE_SOURCE_LIMIT) {
           const lineOffset = lines
             .slice(0, start)
             .reduce((sum, l) => sum + l.length + 1, 0);
-          const preview = `${content.substring(0, 1000)}...`;
+          const preview = `${content.substring(0, INLINE_SOURCE_LIMIT)}...`;
           response.appendResponseLine(
-            `Selected lines ${start + 1}-${Math.min(end, lines.length)} of script ${scriptId} are too large (${content.length} chars). This file is likely minified.`,
+            `Selected lines ${start + 1}-${Math.min(end, lines.length)} of script ${scriptId} exceed the inline limit (${content.length} chars > ${INLINE_SOURCE_LIMIT}). Character offset for line ${start + 1}: ${lineOffset}.`,
           );
           response.appendResponseLine(
-            `Recommended: use save_script_source to download the full file — it auto-formats minified code so you can read it normally afterwards.`,
+            `First ${INLINE_SOURCE_LIMIT} characters:\n`,
           );
-          response.appendResponseLine(
-            `Or use offset/length params for a partial read. The character offset for line ${start + 1} is ${lineOffset}.`,
-          );
-          response.appendResponseLine(`First 1000 characters:\n`);
           response.appendResponseLine('```javascript');
           response.appendResponseLine(preview);
           response.appendResponseLine('```');
@@ -338,14 +355,18 @@ export const getScriptSource = defineTool({
         return;
       }
 
-      // Full source - but warn if it's too large
-      if (source.length > 1000) {
+      // Full source - bounded to INLINE_SOURCE_LIMIT
+      if (source.length > INLINE_SOURCE_LIMIT) {
         response.appendResponseLine(
-          `Script ${scriptId} is large (${source.length} chars). To view the whole file, use save_script_source (auto-formats minified code). To read a portion inline, use offset/length or startLine/endLine.`,
+          `Script ${scriptId} exceeds inline limit (${source.length} chars > ${INLINE_SOURCE_LIMIT}).`,
         );
-        response.appendResponseLine(`First 1000 characters:\n`);
+        response.appendResponseLine(
+          `First ${INLINE_SOURCE_LIMIT} characters:\n`,
+        );
         response.appendResponseLine('```javascript');
-        response.appendResponseLine(source.substring(0, 1000) + '...');
+        response.appendResponseLine(
+          source.substring(0, INLINE_SOURCE_LIMIT) + '...',
+        );
         response.appendResponseLine('```');
       } else {
         response.appendResponseLine(`Source for script ${scriptId}:\n`);
@@ -358,8 +379,10 @@ export const getScriptSource = defineTool({
         sourceType: 'javascript',
         totalChars: source.length,
         source:
-          source.length > 1000 ? `${source.substring(0, 1000)}...` : source,
-        truncated: source.length > 1000,
+          source.length > INLINE_SOURCE_LIMIT
+            ? `${source.substring(0, INLINE_SOURCE_LIMIT)}...`
+            : source,
+        truncated: source.length > INLINE_SOURCE_LIMIT,
       });
     } catch (error) {
       throwToolFailure('CDP_ERROR', 'Failed to get script source', error);
@@ -380,6 +403,14 @@ export const saveScriptSource = defineTool({
     readOnlyHint: false,
   },
   capabilities: ['debugger'],
+  outputSchema: createToolOutputSchema({
+    scriptId: zod.string().optional(),
+    filename: zod.string(),
+    sourceType: zod.enum(['javascript', 'wasm']).optional(),
+    byteLength: zod.number().int().optional(),
+    charLength: zod.number().int().optional(),
+    formatted: zod.boolean().optional(),
+  }),
   schema: {
     url: zod
       .string()
@@ -423,6 +454,12 @@ export const saveScriptSource = defineTool({
       throw new ToolError(
         'INVALID_ARGUMENT',
         'Either url or scriptId must be provided.',
+      );
+    }
+    if (url && scriptId) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'Provide either url or scriptId, not both.',
       );
     }
 
@@ -491,6 +528,7 @@ export const saveScriptSource = defineTool({
         response.setStructuredContent({
           scriptId: resolvedId,
           filename: result.filename,
+          sourceType: 'javascript',
           charLength: output.length,
           formatted: formatNote === ' (formatted)',
         });
@@ -553,18 +591,18 @@ export const searchInSources = defineTool({
     maxResults: zod
       .number()
       .int()
+      .positive()
       .optional()
       .default(30)
-      .describe(
-        'Maximum matches to return (default: 30). Narrow with urlFilter before increasing this for common text.',
-      ),
+      .describe('Maximum matches to return (default: 30).'),
     maxLineLength: zod
       .number()
       .int()
+      .positive()
       .optional()
       .default(150)
       .describe(
-        'Maximum characters in each matched-line preview (default: 150). Use get_script_source rather than a very large preview when surrounding context is needed.',
+        'Maximum characters in each matched-line preview (default: 150).',
       ),
     excludeMinified: zod
       .boolean()
@@ -676,7 +714,7 @@ export const searchInSources = defineTool({
 
         // Truncate line content, centering around the match if possible
         let preview = match.lineContent.trim();
-        const effectiveMaxLen = maxLineLength > 0 ? maxLineLength : 500;
+        const effectiveMaxLen = maxLineLength;
         if (preview.length > effectiveMaxLen) {
           // Try to find the query position to center the preview
           const lowerContent = caseSensitive ? preview : preview.toLowerCase();

@@ -28,6 +28,11 @@ export const getRequestInitiator = defineTool({
     readOnlyHint: true,
   },
   capabilities: ['network'],
+  outputSchema: createToolOutputSchema({
+    requestId: zod.number().int().positive(),
+    requestUrl: zod.string().optional(),
+    initiator: zod.record(zod.string(), zod.unknown()).nullable(),
+  }),
   schema: {
     requestId: zod
       .number()
@@ -88,8 +93,8 @@ export const getRequestInitiator = defineTool({
           const frame = initiator.stack.callFrames[i];
           const functionName = frame.functionName || '(anonymous)';
           const location = frame.url
-            ? `${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`
-            : `script ${frame.scriptId}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`;
+            ? `${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber}`
+            : `script ${frame.scriptId}:${frame.lineNumber + 1}:${frame.columnNumber}`;
           response.appendResponseLine(
             `  ${i + 1}. ${functionName} @ ${location}`,
           );
@@ -105,8 +110,8 @@ export const getRequestInitiator = defineTool({
             const frame = initiator.stack.parent.callFrames[i];
             const functionName = frame.functionName || '(anonymous)';
             const location = frame.url
-              ? `${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`
-              : `script ${frame.scriptId}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`;
+              ? `${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber}`
+              : `script ${frame.scriptId}:${frame.lineNumber + 1}:${frame.columnNumber}`;
             response.appendResponseLine(
               `  ${i + 1}. ${functionName} @ ${location}`,
             );
@@ -138,10 +143,28 @@ export const getPausedInfo = defineTool({
   },
   capabilities: ['debugger'],
   outputSchema: createToolOutputSchema({
-    paused: zod.boolean().optional(),
-    reason: zod.string().nullable().optional(),
-    hitBreakpoints: zod.array(zod.string()).optional(),
-    callFrames: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
+    paused: zod.boolean(),
+    reason: zod.string().nullable(),
+    hitBreakpoints: zod.array(zod.string()),
+    callFrames: zod.array(zod.record(zod.string(), zod.unknown())),
+    scopes: zod
+      .array(
+        zod.object({
+          name: zod.string(),
+          type: zod.string(),
+          variables: zod.array(
+            zod.object({
+              name: zod.string(),
+              type: zod.string(),
+              value: zod.string(),
+              truncated: zod.boolean(),
+            }),
+          ),
+          omittedCount: zod.number().int(),
+          error: zod.string().optional(),
+        }),
+      )
+      .optional(),
   }),
   schema: {
     includeScopes: zod
@@ -149,26 +172,37 @@ export const getPausedInfo = defineTool({
       .optional()
       .default(true)
       .describe(
-        'Include bounded variables from the selected call frame (default: true). Set false when only the stack and source locations are needed.',
+        'Include bounded variables from the selected call frame (default: true). Set false to return only the call stack and pause metadata.',
       ),
     maxScopeDepth: zod
       .number()
       .int()
+      .positive()
       .optional()
-      .default(2)
       .describe(
-        'Scope categories to include for frameIndex (default: 2): 1 reads arguments/locals, 2 also reads closures, and 3+ includes other non-global scopes. Increase only when the needed value is absent.',
+        'Scope depth for frameIndex (default: 2 when includeScopes=true): 1=local, 2=+closure, 3+=other non-global scopes. Invalid when includeScopes=false.',
       ),
     frameIndex: zod
       .number()
       .int()
+      .min(0)
       .optional()
-      .default(0)
       .describe(
-        'Zero-based frame from this pause whose scopes should be read (default: top frame). Frame indices change after a step and expire on resume.',
+        'Zero-based call frame index whose scopes are read (default: 0 when includeScopes=true). Invalid when includeScopes=false.',
       ),
   },
   handler: async (request, response, context) => {
+    if (
+      !request.params.includeScopes &&
+      (request.params.maxScopeDepth !== undefined ||
+        request.params.frameIndex !== undefined)
+    ) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'maxScopeDepth and frameIndex are only valid when includeScopes=true.',
+      );
+    }
+
     const debugger_ = context.debuggerContext;
 
     requireDebuggerEnabled(debugger_);
@@ -176,10 +210,14 @@ export const getPausedInfo = defineTool({
     const pausedState = debugger_.getPausedState();
 
     if (!pausedState.isPaused) {
-      throw new ToolError(
-        'PRECONDITION_FAILED',
-        'Execution is not paused. Set a breakpoint and trigger it first.',
-      );
+      response.appendResponseLine('Execution is not paused (running).');
+      response.setStructuredContent({
+        paused: false,
+        reason: null,
+        hitBreakpoints: [],
+        callFrames: [],
+      });
+      return;
     }
 
     response.appendResponseLine('## Execution Paused\n');
@@ -201,93 +239,117 @@ export const getPausedInfo = defineTool({
       const script = debugger_.getScriptById(frame.location.scriptId);
       const url =
         script?.url || frame.url || `script:${frame.location.scriptId}`;
-      const location = `${url}:${frame.location.lineNumber + 1}:${frame.location.columnNumber + 1}`;
+      const location = `${url}:${frame.location.lineNumber + 1}:${frame.location.columnNumber}`;
       response.appendResponseLine(
         `  ${i}. ${frame.functionName} @ ${location}`,
       );
     }
 
+    const structuredScopes: Array<{
+      name: string;
+      type: string;
+      variables: Array<{
+        name: string;
+        type: string;
+        value: string;
+        truncated: boolean;
+      }>;
+      omittedCount: number;
+      error?: string;
+    }> = [];
+
     // Include scope variables if requested
     if (request.params.includeScopes && pausedState.callFrames.length > 0) {
-      const frameIndex = request.params.frameIndex;
+      const frameIndex = request.params.frameIndex ?? 0;
       if (frameIndex < 0 || frameIndex >= pausedState.callFrames.length) {
         throw new ToolError(
           'INVALID_ARGUMENT',
           `frameIndex ${frameIndex} is out of range (0-${pausedState.callFrames.length - 1}).`,
         );
-      } else {
-        const selectedFrame = pausedState.callFrames[frameIndex];
-        response.appendResponseLine(
-          `\n### Scope Variables (frame ${frameIndex}: ${selectedFrame.functionName || '<anonymous>'})`,
-        );
+      }
+      const selectedFrame = pausedState.callFrames[frameIndex];
+      response.appendResponseLine(
+        `\n### Scope Variables (frame ${frameIndex}: ${selectedFrame.functionName || '<anonymous>'})`,
+      );
 
-        const maxDepth = request.params.maxScopeDepth;
-        // Scope priority: local(1) > closure(2) > block/catch/with/etc(3+)
-        // Always skip global scope
-        const scopePriority: Record<string, number> = {
-          local: 1,
-          closure: 2,
+      const maxDepth = request.params.maxScopeDepth ?? 2;
+      // Scope priority: local(1) > closure(2) > block/catch/with/etc(3+)
+      // Always skip global scope
+      const scopePriority: Record<string, number> = {
+        local: 1,
+        closure: 2,
+      };
+      let scopeCount = 0;
+
+      for (const scope of selectedFrame.scopeChain) {
+        if (scope.type === 'global') {
+          continue;
+        }
+
+        const priority = scopePriority[scope.type] ?? 3;
+        if (priority > maxDepth) {
+          continue;
+        }
+        scopeCount++;
+
+        const scopeName = scope.name || scope.type;
+        response.appendResponseLine(`\n  [${scopeName}]:`);
+
+        const structuredScope: (typeof structuredScopes)[number] = {
+          name: scopeName,
+          type: scope.type,
+          variables: [],
+          omittedCount: 0,
         };
-        let scopeCount = 0;
 
-        for (const scope of selectedFrame.scopeChain) {
-          if (scope.type === 'global') {
-            continue;
-          }
+        if (scope.object.objectId) {
+          try {
+            const variables = await debugger_.getScopeVariables(
+              scope.object.objectId,
+            );
 
-          const priority = scopePriority[scope.type] ?? 3;
-          if (priority > maxDepth) {
-            continue;
-          }
-          scopeCount++;
-
-          const scopeName = scope.name || scope.type;
-          response.appendResponseLine(`\n  [${scopeName}]:`);
-
-          if (scope.object.objectId) {
-            try {
-              const variables = await debugger_.getScopeVariables(
-                scope.object.objectId,
-              );
-
-              if (variables.length === 0) {
-                response.appendResponseLine('    (empty)');
-              } else {
-                for (const variable of variables.slice(0, 20)) {
-                  let valueStr =
-                    typeof variable.value === 'string'
-                      ? `"${variable.value}"`
-                      : JSON.stringify(variable.value);
-                  if (valueStr && valueStr.length > 200) {
-                    valueStr = valueStr.slice(0, 200) + '...(truncated)';
-                  }
-                  response.appendResponseLine(
-                    `    ${variable.name}: ${valueStr}`,
-                  );
-                }
-                if (variables.length > 20) {
-                  response.appendResponseLine(
-                    `    ... and ${variables.length - 20} more`,
-                  );
-                }
+            if (variables.length === 0) {
+              response.appendResponseLine('    (empty)');
+            } else {
+              for (const variable of variables.slice(0, 20)) {
+                const rawValueStr =
+                  typeof variable.value === 'string'
+                    ? `"${variable.value}"`
+                    : (JSON.stringify(variable.value) ?? 'undefined');
+                const truncated = rawValueStr.length > 200;
+                const valueStr = truncated
+                  ? rawValueStr.slice(0, 200) + '...(truncated)'
+                  : rawValueStr;
+                response.appendResponseLine(
+                  `    ${variable.name}: ${valueStr}`,
+                );
+                structuredScope.variables.push({
+                  name: variable.name,
+                  type: variable.type,
+                  value: valueStr,
+                  truncated,
+                });
               }
-            } catch {
-              response.appendResponseLine('    (unable to retrieve variables)');
+              if (variables.length > 20) {
+                structuredScope.omittedCount = variables.length - 20;
+                response.appendResponseLine(
+                  `    ... and ${structuredScope.omittedCount} more`,
+                );
+              }
             }
+          } catch {
+            structuredScope.error = 'unable to retrieve variables';
+            response.appendResponseLine('    (unable to retrieve variables)');
           }
         }
+        structuredScopes.push(structuredScope);
+      }
 
-        if (scopeCount === 0) {
-          response.appendResponseLine(
-            '    (no matching scopes — try increasing maxScopeDepth)',
-          );
-        }
+      if (scopeCount === 0) {
+        response.appendResponseLine('    (no matching scopes)');
       }
     }
 
-    response.appendResponseLine(
-      '\nNext step: use pause_or_resume(action="resume") to resume, or step with direction="over" | "into" | "out" to advance.',
-    );
     response.setStructuredContent({
       paused: true,
       reason: pausedState.reason ?? null,
@@ -297,8 +359,13 @@ export const getPausedInfo = defineTool({
         callFrameId: frame.callFrameId,
         functionName: frame.functionName,
         url: frame.url,
-        location: frame.location,
+        location: {
+          scriptId: frame.location.scriptId,
+          lineNumber: frame.location.lineNumber + 1,
+          columnNumber: frame.location.columnNumber,
+        },
       })),
+      ...(request.params.includeScopes ? {scopes: structuredScopes} : {}),
     });
   },
 });
@@ -316,6 +383,10 @@ export const pauseOrResume = defineTool({
     readOnlyHint: false,
   },
   capabilities: ['debugger'],
+  outputSchema: createToolOutputSchema({
+    action: zod.enum(['pause', 'resume']),
+    state: zod.enum(['running', 'pause_requested']),
+  }),
   schema: {
     action: zod
       .enum(['pause', 'resume'])
@@ -374,6 +445,22 @@ export const step = defineTool({
     readOnlyHint: false,
   },
   capabilities: ['debugger'],
+  outputSchema: createToolOutputSchema({
+    direction: zod.enum(['over', 'into', 'out']),
+    callFrame: zod.object({
+      callFrameId: zod.string(),
+      functionName: zod.string(),
+      url: zod.string(),
+      location: zod.object({
+        scriptId: zod.string(),
+        lineNumber: zod.number().int(),
+        columnNumber: zod.number().int(),
+      }),
+    }),
+    totalFrames: zod.number().int(),
+    args: zod.string().optional(),
+    snippet: zod.string().optional(),
+  }),
   schema: {
     direction: zod
       .enum(['over', 'into', 'out'])
@@ -407,15 +494,27 @@ export const step = defineTool({
           : direction === 'into'
             ? await debugger_.stepInto()
             : await debugger_.stepOut();
-      await appendStepSummary(response, debugger_, labels[direction], frame);
+      const summary = await appendStepSummary(
+        response,
+        debugger_,
+        labels[direction],
+        frame,
+      );
       response.setStructuredContent({
         direction,
         callFrame: {
           callFrameId: frame.callFrameId,
           functionName: frame.functionName,
           url: frame.url,
-          location: frame.location,
+          location: {
+            scriptId: frame.location.scriptId,
+            lineNumber: frame.location.lineNumber + 1,
+            columnNumber: frame.location.columnNumber,
+          },
         },
+        totalFrames: debugger_.getPausedState().callFrames.length,
+        ...(summary.args !== undefined ? {args: summary.args} : {}),
+        ...(summary.snippet !== undefined ? {snippet: summary.snippet} : {}),
       });
     } catch (error) {
       throwToolFailure('CDP_ERROR', `Failed to step ${direction}`, error);

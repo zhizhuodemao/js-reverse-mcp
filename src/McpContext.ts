@@ -309,6 +309,20 @@ export class McpContext implements Context {
     await session.send('Page.stopLoading');
   }
 
+  /**
+   * Interrupt the currently running Runtime evaluation without forcing
+   * Debugger.enable when the debugger capability was not requested.
+   */
+  async terminateExecution(): Promise<void> {
+    if (this.#debuggerContext.isEnabled()) {
+      await this.#debuggerContext.terminateExecution();
+      return;
+    }
+    const page = this.getSelectedPage();
+    const session = await this.sessionProvider.getSession(page);
+    await session.send('Runtime.terminateExecution');
+  }
+
   getNetworkRequestById(reqid: number): HTTPRequest {
     return this.#networkCollector.getById(this.getSelectedPage(), reqid);
   }

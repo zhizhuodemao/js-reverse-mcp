@@ -132,8 +132,8 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
   };
 
   const singleLineBundle = `/*${'x'.repeat(3200)}*/const markerFixture42=123;window.__appGlobal='main-world-ok';window.computeToken=function(seed){const step1=seed+10;const step2=step1*2;return 'tok-'+step2;};setTimeout(()=>{fetch('/ran');fetch('/slow').then(r=>r.text()).then(t=>{if(t==='ok')fetch('/done')});},80);`;
-  const exact1000 = `//${'a'.repeat(998)}`;
-  const exact1001 = `//${'b'.repeat(999)}`;
+  const exact4000 = `//${'a'.repeat(3998)}`;
+  const exact4001 = `//${'b'.repeat(3999)}`;
 
   async function callTool(
     name: string,
@@ -175,8 +175,8 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
             <div id="out">idle</div>
             <iframe name="child-frame" src="/frame"></iframe>
             <script src="/bundle.js"></script>
-            <script src="/exact1000.js"></script>
-            <script src="/exact1001.js"></script>
+            <script src="/exact4000.js"></script>
+            <script src="/exact4001.js"></script>
           </body></html>`);
           return;
         case '/frame':
@@ -205,17 +205,17 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
           });
           res.end(singleLineBundle);
           return;
-        case '/exact1000.js':
+        case '/exact4000.js':
           res.writeHead(200, {
             'Content-Type': 'application/javascript; charset=utf-8',
           });
-          res.end(exact1000);
+          res.end(exact4000);
           return;
-        case '/exact1001.js':
+        case '/exact4001.js':
           res.writeHead(200, {
             'Content-Type': 'application/javascript; charset=utf-8',
           });
-          res.end(exact1001);
+          res.end(exact4001);
           return;
         case '/ran':
           fixtureState.ranCount++;
@@ -439,7 +439,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(req0.isError, true);
   });
 
-  await test('sources: search_in_sources, get_script_source 1000/1001 boundary, offset read, and save_script_source', async () => {
+  await test('sources: search_in_sources, get_script_source 4000/4001 boundary, offset read, and save_script_source', async () => {
     const search = await callTool('search_in_sources', {
       query: 'markerFixture42',
       urlFilter: 'bundle.js',
@@ -453,23 +453,23 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(matches.length, 1);
     assert.match(matches[0].lineContent, /markerFixture42=123/);
 
-    const read1000 = await callTool('get_script_source', {
-      url: `${baseUrl}/exact1000.js`,
+    const read4000 = await callTool('get_script_source', {
+      url: `${baseUrl}/exact4000.js`,
       startLine: 1,
       endLine: 1,
     });
-    assert.equal(read1000.isError, false);
-    assert.equal((read1000.structured?.data?.source as string).length, 1000);
+    assert.equal(read4000.isError, false);
+    assert.equal((read4000.structured?.data?.source as string).length, 4000);
 
-    const read1001 = await callTool('get_script_source', {
-      url: `${baseUrl}/exact1001.js`,
+    const read4001 = await callTool('get_script_source', {
+      url: `${baseUrl}/exact4001.js`,
       startLine: 1,
       endLine: 1,
     });
-    assert.equal(read1001.isError, false);
-    assert.equal(read1001.structured?.data?.truncated, true);
-    assert.equal(read1001.structured?.data?.totalChars, 1001);
-    assert.equal(read1001.structured?.data?.lineOffset, 0);
+    assert.equal(read4001.isError, false);
+    assert.equal(read4001.structured?.data?.truncated, true);
+    assert.equal(read4001.structured?.data?.totalChars, 4001);
+    assert.equal(read4001.structured?.data?.lineOffset, 0);
 
     const offsetRead = await callTool('get_script_source', {
       url: `${baseUrl}/bundle.js`,
@@ -485,7 +485,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(
       (
         await callTool('get_script_source', {
-          url: `${baseUrl}/exact1000.js`,
+          url: `${baseUrl}/exact4000.js`,
           startLine: 0,
         })
       ).isError,
@@ -494,7 +494,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(
       (
         await callTool('get_script_source', {
-          url: `${baseUrl}/exact1000.js`,
+          url: `${baseUrl}/exact4000.js`,
           offset: 20,
           length: -5,
         })
@@ -531,9 +531,13 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.equal(bp.isError, false);
 
+    // Before breakpoint hits, get_paused_info returns paused=false cleanly.
+    const notPaused = await callTool('get_paused_info', {includeScopes: false});
+    assert.equal(notPaused.isError, false);
+    assert.equal(notPaused.structured?.data?.paused, false);
+
     // Schedule computeToken asynchronously so evaluate_script returns cleanly while debugger pauses.
     const trigger = await callTool('evaluate_script', {
-      confirm: true,
       mainWorld: true,
       function:
         '() => { setTimeout(() => { window.__tokenResult = window.computeToken(5); }, 30); return window.__appGlobal; }',
@@ -543,16 +547,16 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
 
     // Wait for debugger to pause.
     let paused = await callTool('get_paused_info', {includeScopes: true});
-    for (let i = 0; i < 30 && paused.isError; i++) {
+    for (let i = 0; i < 30 && paused.structured?.data?.paused !== true; i++) {
       await new Promise(resolve => setTimeout(resolve, 50));
       paused = await callTool('get_paused_info', {includeScopes: true});
     }
     assert.equal(paused.isError, false);
     assert.equal(paused.structured?.data?.paused, true);
     assert.match(paused.text, /step1: 15/);
+    assert.ok(Array.isArray(paused.structured?.data?.scopes));
 
     const pausedEval = await callTool('evaluate_script', {
-      confirm: true,
       frameIndex: 0,
       function: '() => step1 + 100',
     });
@@ -567,12 +571,10 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
 
     const removed = await callTool('remove_breakpoint', {
       action: 'remove_all',
-      confirm: true,
     });
     assert.equal(removed.isError, false);
 
     const finalVal = await callTool('evaluate_script', {
-      confirm: true,
       mainWorld: true,
       function: '() => window.__tokenResult',
     });
@@ -580,28 +582,19 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
   });
 
   await test('pages, frames, click_element, screenshot, and clear_site_data', async () => {
-    // Click requires confirmation and refuses to guess among multiple matches.
-    const unconfirmed = await callTool('click_element', {
-      selector: '#act-btn',
-    });
-    assert.equal(unconfirmed.isError, true);
-    assert.equal(unconfirmed.structured?.error?.code, 'CONFIRMATION_REQUIRED');
-
+    // Click refuses to guess among multiple matches.
     const ambiguous = await callTool('click_element', {
       selector: '.dup-btn',
-      confirm: true,
     });
     assert.equal(ambiguous.isError, true);
     assert.equal(ambiguous.structured?.error?.code, 'CONFLICT');
 
     const clicked = await callTool('click_element', {
       selector: '#act-btn',
-      confirm: true,
     });
     assert.equal(clicked.isError, false);
 
     const outText = await callTool('evaluate_script', {
-      confirm: true,
       function: '() => document.getElementById("out")?.textContent',
     });
     assert.match(outText.text, /clicked:1/);
@@ -618,7 +611,6 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     const switched = await callTool('select_frame', {frameIdx: child.frameIdx});
     assert.equal(switched.isError, false);
     const inFrame = await callTool('evaluate_script', {
-      confirm: true,
       function: '() => document.getElementById("in-frame")?.textContent',
     });
     assert.match(inFrame.text, /hello-iframe/);
@@ -626,10 +618,9 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(backToMain.isError, false);
 
     // Clear site data removes visible cookie.
-    const cleared = await callTool('clear_site_data', {confirm: true});
+    const cleared = await callTool('clear_site_data', {});
     assert.equal(cleared.isError, false);
     const cookieAfter = await callTool('evaluate_script', {
-      confirm: true,
       function: '() => document.cookie',
     });
     assert.doesNotMatch(cookieAfter.text, /visible=v1/);

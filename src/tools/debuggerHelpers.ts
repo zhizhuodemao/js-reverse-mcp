@@ -33,21 +33,27 @@ export function throwToolFailure(
   );
 }
 
+export interface StepSummaryData {
+  args?: string;
+  snippet?: string;
+}
+
 /**
  * After a step command, append a concise summary of where execution stopped.
- * Shows: function name, location, arguments, and a small code snippet.
+ * Shows: function name, location (1-based line, 0-based column), arguments, and a small code snippet.
  */
 export async function appendStepSummary(
   response: Response,
   debugger_: DebuggerContext,
   action: string,
   frame: CallFrame,
-): Promise<void> {
-  const line = frame.location.lineNumber + 1; // CDP is 0-based
-  const col = frame.location.columnNumber + 1;
+): Promise<StepSummaryData> {
+  const line = frame.location.lineNumber + 1; // CDP lineNumber is 0-based
+  const col = frame.location.columnNumber; // 0-based column
   const funcName = frame.functionName || '<anonymous>';
   const url = frame.url || `script:${frame.location.scriptId}`;
   const shortUrl = url.split('/').pop() || url;
+  const summary: StepSummaryData = {};
 
   response.appendResponseLine(
     `${action} → ${shortUrl}:${line}:${col}, function ${funcName}`,
@@ -61,7 +67,8 @@ export async function appendStepSummary(
       {returnByValue: true},
     );
     if (argsResult.result.value && !argsResult.exceptionDetails) {
-      response.appendResponseLine(`  args: ${argsResult.result.value}`);
+      summary.args = String(argsResult.result.value);
+      response.appendResponseLine(`  args: ${summary.args}`);
     }
   } catch {
     // arguments not available (e.g. arrow function or global scope)
@@ -81,11 +88,12 @@ export async function appendStepSummary(
       const e = Math.min(lineContent.length, s + snippetLen);
       const prefix = s > 0 ? '...' : '';
       const suffix = e < lineContent.length ? '...' : '';
-      response.appendResponseLine(
-        `  > ${prefix}${lineContent.substring(s, e)}${suffix}`,
-      );
+      summary.snippet = `${prefix}${lineContent.substring(s, e)}${suffix}`;
+      response.appendResponseLine(`  > ${summary.snippet}`);
     }
   } catch {
     // Source unavailable
   }
+
+  return summary;
 }

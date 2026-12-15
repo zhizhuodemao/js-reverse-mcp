@@ -13,7 +13,7 @@ test('clear_site_data fails fast while execution is paused', async () => {
   await assert.rejects(
     () =>
       clearSiteData.handler(
-        {params: {confirm: true, clearBrowserCache: false}},
+        {params: {clearBrowserCache: false}},
         {} as never,
         {
           debuggerContext: {
@@ -50,7 +50,7 @@ async function runClearSiteData(clearBrowserCache: boolean) {
   };
 
   await clearSiteData.handler(
-    {params: {confirm: true, clearBrowserCache}},
+    {params: {clearBrowserCache}},
     {
       appendResponseLine: (line: string) => lines.push(line),
       setStructuredContent: () => undefined,

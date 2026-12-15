@@ -7,7 +7,6 @@
 import {isUtf8} from 'node:buffer';
 import path from 'node:path';
 
-import type {DebuggerContext} from '../DebuggerContext.js';
 import {openLocalFileReadAllowed} from '../LocalFileAccess.js';
 import {zod} from '../third_party/index.js';
 import type {JSHandle} from '../third_party/index.js';
@@ -139,11 +138,11 @@ async function loadLocalFile(
 
 async function runCancellableEvaluation<T>(
   signal: AbortSignal | undefined,
-  debugger_: DebuggerContext,
+  terminateExecution: () => Promise<void>,
   operation: () => Promise<T>,
 ): Promise<T> {
   const terminate = () => {
-    void debugger_.terminateExecution().catch(() => undefined);
+    void terminateExecution().catch(() => undefined);
   };
   signal?.throwIfAborted();
   signal?.addEventListener('abort', terminate, {once: true});
@@ -165,7 +164,6 @@ export const evaluateScript = defineTool({
     destructiveHint: true,
     openWorldHint: true,
   },
-  capabilities: ['debugger'],
   timeoutMs: DEFAULT_SCRIPT_TIMEOUT,
   outputSchema: createToolOutputSchema({
     resultType: zod.string().optional(),
@@ -176,30 +174,24 @@ export const evaluateScript = defineTool({
     truncated: zod.boolean().optional(),
   }),
   schema: {
-    confirm: zod
-      .boolean()
-      .default(false)
-      .describe(
-        'Must be true to authorize this exact arbitrary-code evaluation, which may mutate page state, send requests, or cause external side effects. Prefer a read-only expression when inspection is sufficient.',
-      ),
     function: zod
       .string()
       .describe(
-        'JavaScript function declaration invoked by the tool, for example `() => document.title` or `async () => await Promise.resolve(location.href)`. Return JSON-serializable data; ArrayBuffer/typed arrays require outputFile for exact bytes. With localFilePath, accept `async ({localFile}) => ...` and read localFile.text for UTF-8 or localFile.base64 for exact bytes. Keep the function focused; use mainWorld=true only when page-defined globals are required.',
+        'JavaScript function declaration invoked by the tool, for example `() => document.title` or `async () => await Promise.resolve(location.href)`. Return JSON-serializable data; ArrayBuffer/typed arrays require outputFile for exact bytes. With localFilePath, accept `async ({localFile}) => ...` and read localFile.text for UTF-8 or localFile.base64 for exact bytes.',
       ),
     mainWorld: zod
       .boolean()
       .optional()
-      .default(false)
       .describe(
-        "Running-page mode only: false uses the selected frame's isolated context; true uses that frame's page main world to access application-defined globals. When execution is paused, evaluation always targets frameIndex and this option is ignored.",
+        "Running-page mode only: false (default) uses the selected frame's isolated world; true uses its page main world. Invalid while execution is paused.",
       ),
     frameIndex: zod
       .number()
       .int()
+      .min(0)
       .optional()
       .describe(
-        'Paused mode only: zero-based call frame from get_paused_info (default: top frame). The index and its callFrameId expire after any step or resume.',
+        'Paused mode only: zero-based call frame index from get_paused_info (default: 0 while paused). Invalid while execution is running.',
       ),
     outputFile: zod
       .string()
@@ -211,7 +203,7 @@ export const evaluateScript = defineTool({
       .boolean()
       .default(false)
       .describe(
-        'Set true only to authorize replacing an existing outputFile. A new file does not require overwrite confirmation.',
+        'Must be true to overwrite an existing outputFile. Invalid unless outputFile is provided.',
       ),
     localFilePath: zod
       .string()
@@ -221,19 +213,35 @@ export const evaluateScript = defineTool({
       ),
   },
   handler: async (request, response, context) => {
-    if (!request.params.confirm) {
-      throw new ToolError(
-        'CONFIRMATION_REQUIRED',
-        'evaluate_script requires confirm=true because the supplied function can cause page and external side effects.',
-      );
-    }
     const {
       function: fnString,
       mainWorld,
       frameIndex,
       outputFile,
+      confirmOverwrite,
       localFilePath,
     } = request.params;
+    if (confirmOverwrite && !outputFile) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'confirmOverwrite requires outputFile.',
+      );
+    }
+
+    const debugger_ = context.debuggerContext;
+    const isPaused = debugger_.isEnabled() && debugger_.isPaused();
+    if (!isPaused && frameIndex !== undefined) {
+      throw new ToolError(
+        'PRECONDITION_FAILED',
+        'frameIndex is only valid while execution is paused.',
+      );
+    }
+    if (isPaused && mainWorld !== undefined) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'mainWorld cannot be used while execution is paused; evaluation targets the paused call frame.',
+      );
+    }
     const localFile = localFilePath
       ? await loadLocalFile(localFilePath, request.signal)
       : undefined;
@@ -385,8 +393,7 @@ export const evaluateScript = defineTool({
       }
     };
 
-    const debugger_ = context.debuggerContext;
-    if (debugger_.isEnabled() && debugger_.isPaused()) {
+    if (isPaused) {
       if (localFile && localFile.size > MAX_PAUSED_LOCAL_FILE_BYTES) {
         throw new ToolError(
           'INVALID_ARGUMENT',
@@ -444,11 +451,13 @@ export const evaluateScript = defineTool({
       }
     }
 
-    if (mainWorld) {
+    const terminateExecution = () => context.terminateExecution();
+
+    if (mainWorld ?? false) {
       const frame = context.getSelectedFrame();
       const result = await runCancellableEvaluation(
         request.signal,
-        debugger_,
+        terminateExecution,
         async () => {
           // Patchright defaults evaluate() to its utility world. Its third
           // parameter selects the frame's main world directly. This preserves
@@ -469,13 +478,15 @@ export const evaluateScript = defineTool({
     let fnHandle: JSHandle<unknown> | undefined;
     try {
       const frame = context.getSelectedFrame();
-      fnHandle = await runCancellableEvaluation(request.signal, debugger_, () =>
-        frame.evaluateHandle(`(${wrapResultAsync()})`),
+      fnHandle = await runCancellableEvaluation(
+        request.signal,
+        terminateExecution,
+        () => frame.evaluateHandle(`(${wrapResultAsync()})`),
       );
       await context.waitForEventsAfterAction(async () => {
         const result = await runCancellableEvaluation(
           request.signal,
-          debugger_,
+          terminateExecution,
           () =>
             frame.evaluate(async fn => {
               // @ts-expect-error no types.
