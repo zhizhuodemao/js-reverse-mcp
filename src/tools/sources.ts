@@ -267,6 +267,12 @@ export const getScriptSource = defineTool({
 
       // Character offset mode (for minified files)
       if (offset !== undefined) {
+        if (offset >= source.length && source.length > 0) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            `offset (${offset}) is out of range for script ${scriptId} (${source.length} chars; valid range: 0-${source.length - 1}).`,
+          );
+        }
         const effectiveLength = length ?? DEFAULT_OFFSET_LENGTH;
         const start = Math.max(0, offset);
         const end = Math.min(source.length, start + effectiveLength);
@@ -305,7 +311,14 @@ export const getScriptSource = defineTool({
           );
         }
         const lines = source.split('\n');
-        const start = (startLine ?? 1) - 1; // Convert to 0-based
+        const requestedStart = startLine ?? 1;
+        if (requestedStart > lines.length) {
+          throw new ToolError(
+            'INVALID_ARGUMENT',
+            `startLine (${requestedStart}) is out of range for script ${scriptId} (${lines.length} line(s); valid range: 1-${lines.length}).`,
+          );
+        }
+        const start = requestedStart - 1; // Convert to 0-based
         const end = endLine ?? lines.length;
         const selectedLines = lines.slice(start, end);
         const content = selectedLines.join('\n');

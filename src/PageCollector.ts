@@ -596,16 +596,18 @@ interface PendingInitiatorEntry {
   initiator: RequestInitiator;
 }
 
+interface PendingInitiatorState {
+  byKey: Map<string, PendingInitiatorEntry[]>;
+  count: number;
+}
+
 export class NetworkCollector extends PageCollector<HTTPRequest> {
   // Initiators keyed by CDP requestId.
   #initiators = new WeakMap<Page, Map<string, RequestInitiator>>();
   // Per-key FIFO queues of unclaimed CDP requestWillBeSent events that arrived
   // before Playwright emitted the corresponding page 'request' event. Paired
   // 1:1 with post-CDP requests only; never reused across distinct requests.
-  #pendingInitiators = new WeakMap<
-    Page,
-    Map<string, PendingInitiatorEntry[]>
-  >();
+  #pendingInitiators = new WeakMap<Page, PendingInitiatorState>();
   #cdpEnabledPages = new WeakSet<Page>();
   #cdpListeners = new WeakMap<Page, () => void>();
   #sessionProvider: CdpSessionProvider;
@@ -726,8 +728,10 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
 
   async #performInitiatorSetup(page: Page): Promise<void> {
     const initiatorMap = new Map<string, RequestInitiator>();
-    const pendingByKey = new Map<string, PendingInitiatorEntry[]>();
-    let pendingCount = 0;
+    const pendingState: PendingInitiatorState = {
+      byKey: new Map<string, PendingInitiatorEntry[]>(),
+      count: 0,
+    };
     const client = await this.#sessionProvider.getSession(page);
     if (!this.storage.has(page)) {
       return;
@@ -792,30 +796,31 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
 
       if (!matched && event.initiator) {
         const key = initiatorKey(event.request.url, event.request.method);
-        let queue = pendingByKey.get(key);
+        let queue = pendingState.byKey.get(key);
         if (!queue) {
           queue = [];
-          pendingByKey.set(key, queue);
+          pendingState.byKey.set(key, queue);
         }
         queue.push({
           requestId: event.requestId,
           initiator: event.initiator as RequestInitiator,
         });
-        pendingCount++;
-        while (pendingCount > MAX_INITIATOR_ENTRIES) {
-          const oldestKey = pendingByKey.keys().next().value;
+        pendingState.count++;
+        while (pendingState.count > MAX_INITIATOR_ENTRIES) {
+          const oldestKey = pendingState.byKey.keys().next().value;
           if (oldestKey === undefined) {
+            pendingState.count = 0;
             break;
           }
-          const oldestQueue = pendingByKey.get(oldestKey);
+          const oldestQueue = pendingState.byKey.get(oldestKey);
           if (oldestQueue && oldestQueue.length > 0) {
             oldestQueue.shift();
-            pendingCount--;
+            pendingState.count--;
             if (oldestQueue.length === 0) {
-              pendingByKey.delete(oldestKey);
+              pendingState.byKey.delete(oldestKey);
             }
           } else {
-            pendingByKey.delete(oldestKey);
+            pendingState.byKey.delete(oldestKey);
           }
         }
       }
@@ -832,7 +837,7 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
     let listenerAttached = false;
     try {
       this.#initiators.set(page, initiatorMap);
-      this.#pendingInitiators.set(page, pendingByKey);
+      this.#pendingInitiators.set(page, pendingState);
       this.#cdpEnabledPages.add(page);
       addCdpEventListener(
         client,
@@ -868,8 +873,8 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
     if (request[preCdpRequestSymbol] || request[cdpRequestIdSymbol]) {
       return undefined;
     }
-    const pendingByKey = this.#pendingInitiators.get(page);
-    if (!pendingByKey) {
+    const pendingState = this.#pendingInitiators.get(page);
+    if (!pendingState) {
       return undefined;
     }
     let key: string;
@@ -878,13 +883,14 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
     } catch {
       return undefined;
     }
-    const queue = pendingByKey.get(key);
+    const queue = pendingState.byKey.get(key);
     if (!queue || queue.length === 0) {
       return undefined;
     }
     const entry = queue.shift()!;
+    pendingState.count = Math.max(0, pendingState.count - 1);
     if (queue.length === 0) {
-      pendingByKey.delete(key);
+      pendingState.byKey.delete(key);
     }
     request[cdpRequestIdSymbol] = entry.requestId;
     return entry.initiator;
@@ -1026,7 +1032,11 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
       navigations[0] = [];
     }
     this.#initiators.get(page)?.clear();
-    this.#pendingInitiators.get(page)?.clear();
+    const pendingState = this.#pendingInitiators.get(page);
+    if (pendingState) {
+      pendingState.byKey.clear();
+      pendingState.count = 0;
+    }
 
     return {requestCount, reclaimedBytes};
   }

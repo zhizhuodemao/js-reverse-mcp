@@ -392,7 +392,9 @@ export const listBreakpoints = defineTool({
             lineNumber: entry.breakpoint.lineNumber + 1,
             columnNumber: entry.breakpoint.columnNumber,
             condition: entry.breakpoint.condition ?? null,
-            restorable: Boolean(entry.breakpoint.url),
+            restorable:
+              entry.breakpoint.restorable !== false &&
+              Boolean(entry.breakpoint.url),
           };
         }
         if (entry.kind === 'xhr') {
@@ -624,27 +626,71 @@ export const setBreakpoint = defineTool({
           );
         }
 
-        if (targetOccurrence > matches.length) {
+        const lineMatches = matches;
+        // Debugger.searchInContent emits at most one entry per line even when
+        // searchText appears multiple times on the same line (common in
+        // minified bundles). Expand every occurrence on each matched line so
+        // occurrence=2..N targets exact columns.
+        const sourceCache = new Map<string, string[]>();
+        const occurrences: Array<{
+          scriptId: string;
+          url: string;
+          lineNumber: number;
+          columnNumber: number;
+          lineText: string;
+        }> = [];
+        for (const lineMatch of lineMatches) {
+          let lines = sourceCache.get(lineMatch.scriptId);
+          if (!lines) {
+            const src = await debugger_.getScriptSource(lineMatch.scriptId);
+            lines = src.scriptSource.split('\n');
+            sourceCache.set(lineMatch.scriptId, lines);
+          }
+          const lineText =
+            lineMatch.lineNumber < lines.length
+              ? lines[lineMatch.lineNumber]
+              : lineMatch.lineContent;
+          let pos = 0;
+          let foundInLine = false;
+          while (pos <= lineText.length) {
+            const col = lineText.indexOf(searchText, pos);
+            if (col === -1) {
+              break;
+            }
+            foundInLine = true;
+            occurrences.push({
+              scriptId: lineMatch.scriptId,
+              url: lineMatch.url,
+              lineNumber: lineMatch.lineNumber,
+              columnNumber: col,
+              lineText,
+            });
+            pos = col + Math.max(1, searchText.length);
+          }
+          if (!foundInLine) {
+            occurrences.push({
+              scriptId: lineMatch.scriptId,
+              url: lineMatch.url,
+              lineNumber: lineMatch.lineNumber,
+              columnNumber: 0,
+              lineText,
+            });
+          }
+        }
+
+        if (targetOccurrence > occurrences.length) {
           throw new ToolError(
             'INVALID_ARGUMENT',
-            `Only ${matches.length} occurrence(s) found, but occurrence ${targetOccurrence} was requested.`,
+            `Only ${occurrences.length} occurrence(s) found, but occurrence ${targetOccurrence} was requested.`,
           );
         }
 
-        const match = matches[targetOccurrence - 1];
+        const match = occurrences[targetOccurrence - 1];
         const script = debugger_.getScriptById(match.scriptId);
         const matchUrl = script?.url || match.url || '';
-        const src = await debugger_.getScriptSource(match.scriptId);
-        const lines = src.scriptSource.split('\n');
         zeroBasedLine = match.lineNumber;
-        zeroBasedCol = 0;
-        if (zeroBasedLine < lines.length) {
-          contextLine = lines[zeroBasedLine];
-          const colPos = contextLine.indexOf(searchText);
-          if (colPos >= 0) {
-            zeroBasedCol = colPos;
-          }
-        }
+        zeroBasedCol = match.columnNumber;
+        contextLine = match.lineText;
 
         if (matchUrl) {
           breakpointInfo = await debugger_.setBreakpoint(
@@ -669,7 +715,8 @@ export const setBreakpoint = defineTool({
         }
       }
 
-      const restorable = Boolean(resolvedUrl);
+      const restorable =
+        breakpointInfo.restorable !== false && Boolean(resolvedUrl);
       response.appendResponseLine('Breakpoint set:');
       response.appendResponseLine(`- ID: ${breakpointInfo.breakpointId}`);
       if (resolvedUrl) {
@@ -904,6 +951,7 @@ function buildDomFrameScope(
     url: selectedFrame.url(),
     name: selectedFrame.name(),
     childPath,
+    frameRef: selectedFrame,
   };
 }
 

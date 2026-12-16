@@ -171,6 +171,8 @@ test('get_script_source rejects invalid line, offset, length, and conflicting se
     {url: 'https://example.test/a.js', scriptId: '1'},
     {scriptId: '1', offset: 0, startLine: 1},
     {scriptId: '1', length: 500},
+    {scriptId: '1', startLine: 99},
+    {scriptId: '1', offset: 9999},
   ]) {
     await assert.rejects(
       getScriptSource.handler(

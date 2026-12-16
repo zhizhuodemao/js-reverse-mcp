@@ -1453,4 +1453,308 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       `Stale /bundle.js should not remain after autonomous nav, got: ${JSON.stringify(urlsAfterAutoNav)}`,
     );
   });
+
+  await test('deep edge cases: focusable press_key, number/email append, SPA pushState DOM/WS, hasTouch=false, nested OOPIF, and WS payloads', async () => {
+    await callTool('navigate_page', {url: `${baseUrl}/a`});
+
+    // #01: press_key rejects unfocusable div and disabled button without
+    // sending keystrokes to the previously focused input.
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { const inp = document.createElement("input"); inp.id = "k-inp"; const div = document.createElement("div"); div.id = "k-div"; div.textContent = "plain"; const btn = document.createElement("button"); btn.id = "k-dis"; btn.textContent = "off"; btn.disabled = true; document.body.append(inp, div, btn); inp.focus(); return "ready"; }',
+    });
+    const pressDiv = await callTool('press_key', {
+      selector: '#k-div',
+      key: 'x',
+    });
+    assert.equal(pressDiv.isError, true);
+    assert.equal(pressDiv.structured?.error?.code, 'PRECONDITION_FAILED');
+
+    const pressDis = await callTool('press_key', {
+      selector: '#k-dis',
+      key: 'z',
+    });
+    assert.equal(pressDis.isError, true);
+    assert.equal(pressDis.structured?.error?.code, 'PRECONDITION_FAILED');
+
+    const inpVal = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => document.getElementById("k-inp")?.value',
+    });
+    assert.equal(inpVal.structured?.data?.value, '');
+
+    // #08: fill_element(clear=false) appends to selected number and email inputs.
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { const n = document.createElement("input"); n.id = "num-inp"; n.type = "number"; n.value = "123"; const e = document.createElement("input"); e.id = "mail-inp"; e.type = "email"; e.value = "a@b.c"; document.body.append(n, e); n.focus(); n.select(); return "ok"; }',
+    });
+    const numAppend = await callTool('fill_element', {
+      selector: '#num-inp',
+      value: '4',
+      clear: false,
+    });
+    assert.equal(numAppend.isError, false);
+    const numVal = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => document.getElementById("num-inp")?.value',
+    });
+    assert.equal(numVal.structured?.data?.value, '1234');
+
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { const e = document.getElementById("mail-inp"); e.focus(); e.select(); return "ok"; }',
+    });
+    const mailAppend = await callTool('fill_element', {
+      selector: '#mail-inp',
+      value: 'Z',
+      clear: false,
+    });
+    assert.equal(mailAppend.isError, false);
+    const mailVal = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => document.getElementById("mail-inp")?.value',
+    });
+    assert.equal(mailVal.structured?.data?.value, 'a@b.cZ');
+
+    // #09: emulate_device supports hasTouch=false and desktop mobile=false.
+    const noTouch = await callTool('emulate_device', {hasTouch: false});
+    assert.equal(noTouch.isError, false);
+    const desktopEmu = await callTool('emulate_device', {
+      width: 600,
+      height: 800,
+      mobile: false,
+    });
+    assert.equal(desktopEmu.isError, false);
+    await callTool('emulate_device', {reset: true});
+
+    // #03: SPA history.pushState keeps DOM breakpoint listed and removable.
+    const spaDom = await callTool('break_on_dom', {
+      selector: '#out',
+      type: 'attribute-modified',
+    });
+    assert.equal(spaDom.isError, false);
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { history.pushState({}, "", "/spa-route"); return location.pathname; }',
+    });
+    const bpsAfterPush = await callTool('list_breakpoints', {});
+    assert.ok(
+      (
+        bpsAfterPush.structured?.data?.breakpoints as Array<{kind: string}>
+      ).some(b => b.kind === 'dom'),
+    );
+    const remAllSpa = await callTool('remove_breakpoint', {
+      action: 'remove_all',
+    });
+    assert.equal(remAllSpa.isError, false);
+    assert.equal(
+      (remAllSpa.structured?.data?.removed as {domCount: number}).domCount,
+      1,
+    );
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { document.getElementById("out").setAttribute("data-spa", "1"); return "ok"; }',
+    });
+    const pausedAfterSpaRem = await callTool('get_paused_info', {
+      includeScopes: false,
+    });
+    assert.equal(pausedAfterSpaRem.structured?.data?.paused, false);
+
+    // #06: Child iframe navigating clears its DOM breakpoint from list_breakpoints.
+    const framesA = await callTool('list_frames', {});
+    const childA = (
+      framesA.structured?.data?.frames as Array<{frameIdx: number; url: string}>
+    ).find(f => f.url.endsWith('/frame'));
+    assert.ok(childA);
+    await callTool('select_frame', {frameIdx: childA.frameIdx});
+    const childDom = await callTool('break_on_dom', {
+      selector: '#in-frame',
+      type: 'attribute-modified',
+    });
+    assert.equal(childDom.isError, false);
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: `() => { window.location.href = '${baseUrl}/b'; return 'nav'; }`,
+    });
+    for (let i = 0; i < 30; i++) {
+      const fl = await callTool('list_frames', {});
+      const moved = (fl.structured?.data?.frames as Array<{url: string}>).some(
+        f => f.url.endsWith('/b'),
+      );
+      if (moved) break;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    const bpsAfterChildNav = await callTool('list_breakpoints', {});
+    assert.equal(
+      (
+        bpsAfterChildNav.structured?.data?.breakpoints as Array<{kind: string}>
+      ).some(b => b.kind === 'dom'),
+      false,
+    );
+    await callTool('select_frame', {frameIdx: 0});
+
+    // #07 & #05 & #02: OOPIF with nested inner iframe supports break_on_dom,
+    // OOPIF transitioning to same-origin /a refreshes cleanly, and detached
+    // iframe blocks set_breakpoint.
+    await callTool('navigate_page', {url: `${baseUrl}/oopif-host`});
+    let xsiteIdx: number | undefined;
+    for (let i = 0; i < 40; i++) {
+      const fl = await callTool('list_frames', {});
+      const match = (
+        fl.structured?.data?.frames as Array<{
+          frameIdx: number;
+          name: string;
+          url: string;
+        }>
+      ).find(f => f.name === 'xsite' && f.url.includes('/oopif'));
+      if (match) {
+        xsiteIdx = match.frameIdx;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.notEqual(xsiteIdx, undefined);
+    await callTool('select_frame', {frameIdx: xsiteIdx});
+
+    // Add nested inner iframe inside the OOPIF and set break_on_dom (#07).
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { const sub = document.createElement("iframe"); sub.src = "about:blank"; document.body.appendChild(sub); return "nested"; }',
+    });
+    const nestedDom = await callTool('break_on_dom', {
+      selector: '#oopif-tag',
+      type: 'attribute-modified',
+    });
+    assert.equal(nestedDom.isError, false);
+    await callTool('remove_breakpoint', {
+      action: 'remove_dom',
+      breakpointId: nestedDom.structured?.data?.breakpointId as string,
+    });
+
+    // Transition OOPIF to same-origin /a (#05): scripts refresh cleanly and
+    // re-selecting the transitioned iframe does not fail with closed target.
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: `() => { window.location.href = '${baseUrl}/a'; return 'same-origin'; }`,
+    });
+    for (let i = 0; i < 40; i++) {
+      const fl = await callTool('list_frames', {});
+      const moved = (
+        fl.structured?.data?.frames as Array<{name: string; url: string}>
+      ).find(f => f.name === 'xsite' && f.url.endsWith('/a'));
+      if (moved) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const scriptsAfterTransition = await callTool('list_scripts', {});
+    assert.equal(scriptsAfterTransition.isError, false);
+    const transitionUrls = (
+      scriptsAfterTransition.structured?.data?.scripts as Array<{
+        url: string | null;
+      }>
+    )
+      .map(s => s.url)
+      .filter((u): u is string => typeof u === 'string');
+    assert.ok(transitionUrls.some(u => u.endsWith('/bundle.js')));
+
+    await callTool('select_frame', {frameIdx: 0});
+    const flAfter = await callTool('list_frames', {});
+    const sameOriginChild = (
+      flAfter.structured?.data?.frames as Array<{
+        frameIdx: number;
+        name: string;
+      }>
+    ).find(f => f.name === 'xsite');
+    assert.ok(sameOriginChild);
+    const reselect = await callTool('select_frame', {
+      frameIdx: sameOriginChild.frameIdx,
+    });
+    assert.equal(reselect.isError, false);
+
+    // #02: Remove selected child frame and verify set_breakpoint fails with CONFLICT.
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => { window.frameElement?.remove(); return "gone"; }',
+    });
+    const bpAfterDetach = await callTool('set_breakpoint', {
+      text: '__hostOnlyScript',
+    });
+    assert.equal(bpAfterDetach.isError, true);
+    assert.equal(bpAfterDetach.structured?.error?.code, 'CONFLICT');
+    await callTool('select_frame', {frameIdx: 0});
+
+    // #04, #15, #16: WebSocket survives SPA pushState, timestamps are real
+    // current-year epoch ms (not 1970), and groupId + includePayload returns
+    // frames with payloadData in structuredContent.
+    await callTool('navigate_page', {url: `${baseUrl}/ws-page`});
+    let wsId: number | undefined;
+    for (let i = 0; i < 40; i++) {
+      const wsList = await callTool('list_websocket_connections', {});
+      const conns =
+        (wsList.structured?.data?.connections as Array<{
+          wsid: number;
+          frameCount: number;
+        }>) ?? [];
+      if (conns.length > 0 && conns[0].frameCount >= 4) {
+        wsId = conns[0].wsid;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    assert.notEqual(wsId, undefined);
+
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { history.pushState({}, "", "/ws-spa-route"); ws.send(JSON.stringify({op: "ping", seq: 3})); return "sent"; }',
+    });
+    let finalCount = 0;
+    for (let i = 0; i < 40; i++) {
+      const wsList = await callTool('list_websocket_connections', {});
+      const conns =
+        (wsList.structured?.data?.connections as Array<{
+          wsid: number;
+          frameCount: number;
+        }>) ?? [];
+      const match = conns.find(c => c.wsid === wsId);
+      if (match && match.frameCount >= 6) {
+        finalCount = match.frameCount;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    assert.ok(
+      finalCount >= 6,
+      `Expected >=6 WS frames after pushState, got ${finalCount}`,
+    );
+
+    const analyzedWs = await callTool('get_websocket_messages', {
+      wsid: wsId,
+      analyze: true,
+    });
+    const firstGroupId = (
+      analyzedWs.structured?.data?.groups as Array<{id: string}>
+    )[0].id;
+    const groupWithPayload = await callTool('get_websocket_messages', {
+      wsid: wsId,
+      groupId: firstGroupId,
+      includePayload: true,
+    });
+    assert.equal(groupWithPayload.isError, false);
+    const payloadFrames = groupWithPayload.structured?.data?.frames as Array<{
+      timestamp: number;
+      payloadData: string;
+    }>;
+    assert.ok(payloadFrames && payloadFrames.length > 0);
+    assert.ok(payloadFrames[0].payloadData.length > 0);
+    assert.ok(
+      new Date(payloadFrames[0].timestamp).getUTCFullYear() >= 2025,
+      `Expected real current-year WS timestamp, got ${new Date(payloadFrames[0].timestamp).toISOString()}`,
+    );
+  });
 });

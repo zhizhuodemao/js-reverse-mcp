@@ -143,6 +143,13 @@ test('TargetState invalidates detached selected frame instead of silently redire
       'code' in error &&
       (error as {code: string}).code === 'CONFLICT',
   );
+  await assert.rejects(
+    targetState.ensureDebuggerAttached(),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      (error as {code: string}).code === 'CONFLICT',
+  );
   assert.equal(targetState.getSelectedFrameIfLive(), undefined);
 
   // Explicit recovery restores main frame and re-attaches debugger.
@@ -192,9 +199,20 @@ test('TargetState resyncs debugger after page-initiated top-level navigation', a
     m => m === 'Debugger.enable',
   ).length;
 
-  // Simulate page JS navigating itself (location.href = '/page2').
-  currentUrl = 'http://127.0.0.1:8080/page2';
+  // SPA history.pushState fires framenavigated without domcontentloaded: must
+  // NOT resync debugger or wipe DOM breakpoints.
+  currentUrl = 'http://127.0.0.1:8080/spa-route';
   emitter.emit('framenavigated', main);
+  await targetState.ensureDebuggerAttached();
+  assert.equal(
+    mainCdp.methods.filter(m => m === 'Debugger.enable').length,
+    enablesBefore,
+  );
+
+  // Genuine full-document navigation fires domcontentloaded: must resync
+  // debugger scripts on next attach.
+  currentUrl = 'http://127.0.0.1:8080/page2';
+  emitter.emit('domcontentloaded');
 
   // Next debugger ensure must resync scripts from the new document.
   await targetState.ensureDebuggerAttached();
@@ -218,6 +236,7 @@ test('TargetState prepareForNavigation switches OOPIF debugger to main page with
   const targetState = new TargetState({
     browserContext: {pages: () => [page]} as unknown as BrowserContext,
     sessionProvider: {
+      invalidate: () => undefined,
       getSession: async (target: Page | Frame) => {
         if (target === oopif.frame) return oopifCdp.session;
         if (target === sameOrigin.frame) {

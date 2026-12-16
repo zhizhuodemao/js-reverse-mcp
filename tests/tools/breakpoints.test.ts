@@ -115,6 +115,84 @@ test('set_breakpoint enforces mutually exclusive locator modes and supports url/
   ]);
 });
 
+test('set_breakpoint expands multiple occurrences on a single line and marks scriptId breakpoints non-restorable', async () => {
+  const schema = zod.object(setBreakpoint.schema);
+  let capturedCol = -1;
+  await setBreakpoint.handler(
+    {
+      params: schema.parse({
+        text: 'window.mark',
+        occurrence: 2,
+      }),
+    },
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: () => undefined,
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        searchInScripts: async () => ({
+          query: 'window.mark',
+          matches: [
+            {
+              scriptId: 's-1',
+              url: 'https://example.test/min.js',
+              lineNumber: 0,
+              lineContent: 'window.mark = 1; window.mark = 2;',
+            },
+          ],
+        }),
+        getScriptById: () => ({
+          scriptId: 's-1',
+          url: 'https://example.test/min.js',
+        }),
+        getScriptSource: async () => ({
+          scriptSource: 'window.mark = 1; window.mark = 2;',
+        }),
+        setBreakpoint: async (url: string, line: number, col: number) => {
+          capturedCol = col;
+          return {
+            breakpointId: 'bp-min-2',
+            url,
+            lineNumber: line,
+            columnNumber: col,
+            restorable: true,
+            locations: [],
+          };
+        },
+      },
+    } as never,
+  );
+  assert.equal(capturedCol, 17);
+
+  let structured: Record<string, unknown> = {};
+  await setBreakpoint.handler(
+    {params: schema.parse({scriptId: 'ext-7', lineNumber: 1})},
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (val: Record<string, unknown>) => {
+        structured = val;
+      },
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        setBreakpointByScriptId: async () => ({
+          breakpointId: 'bp-ext-7',
+          url: 'https://example.test/ext.js',
+          scriptId: 'ext-7',
+          lineNumber: 0,
+          columnNumber: 0,
+          restorable: false,
+          locations: [],
+        }),
+      },
+    } as never,
+  );
+  assert.equal(structured.restorable, false);
+});
+
 test('remove_breakpoint allows removing empty-string XHR pattern and rejects conflicting args', async () => {
   const removedUrls: string[] = [];
   const ctx = {

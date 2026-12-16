@@ -292,6 +292,7 @@ export const getWebSocketMessages = defineTool({
         wsid,
         ws.connection.url,
         frameIndices,
+        ws.groupIds,
       );
       if (!direction) {
         context.cacheTrafficSummary(wsid, ws.version, summary);
@@ -341,6 +342,7 @@ export const getWebSocketMessages = defineTool({
           wsid,
           ws.connection.url,
           frameIndices,
+          ws.groupIds,
         );
         if (!direction) {
           context.cacheTrafficSummary(wsid, ws.version, summary);
@@ -378,16 +380,27 @@ export const getWebSocketMessages = defineTool({
       for (const line of lines) {
         response.appendResponseLine(line);
       }
+      let payloadFrames: Array<Record<string, unknown>> | undefined;
       if (includePayload) {
         const framesByIndex = new Map(
           ws.frames.map(frame => [frame.index, frame]),
         );
+        payloadFrames = [];
         for (const index of framePage.items) {
           const frame = framesByIndex.get(index);
           if (frame) {
             for (const line of formatWebSocketFrameDetail(frame, index)) {
               response.appendResponseLine(line);
             }
+            payloadFrames.push({
+              index: frame.index,
+              direction: frame.direction,
+              timestamp: frame.timestamp,
+              opcode: frame.opcode,
+              payloadBytes: frame.payloadBytes,
+              payloadData: frame.payloadData.slice(0, 10_000),
+              truncated: frame.payloadData.length > 10_000,
+            });
           }
         }
       }
@@ -396,6 +409,7 @@ export const getWebSocketMessages = defineTool({
         version: ws.version,
         groupId,
         frameIndices: [...framePage.items],
+        ...(payloadFrames ? {frames: payloadFrames} : {}),
         pagination: framePage.meta,
       });
       return;

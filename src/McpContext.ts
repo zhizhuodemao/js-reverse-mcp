@@ -411,7 +411,7 @@ export class McpContext implements Context {
     if (options.hasTouch !== undefined) {
       await session.send('Emulation.setTouchEmulationEnabled', {
         enabled: options.hasTouch,
-        maxTouchPoints: options.hasTouch ? 5 : 0,
+        ...(options.hasTouch ? {maxTouchPoints: 5} : {}),
       });
     }
 

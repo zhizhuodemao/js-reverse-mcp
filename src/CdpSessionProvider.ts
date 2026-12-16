@@ -110,6 +110,13 @@ export class CdpSessionProvider {
           throw new Error(invalidatedMessage);
         }
         cache.sessions.set(target, session);
+        if (typeof session.on === 'function') {
+          session.on('close', () => {
+            if (cache.sessions.get(target) === session) {
+              cache.sessions.delete(target);
+            }
+          });
+        }
         return session;
       })
       .finally(() => {

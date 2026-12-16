@@ -72,7 +72,7 @@ export class TargetState {
   #selectedPage?: Page;
   #frameSelection: FrameSelection = {kind: 'main'};
   #attachedDebugger?: AttachedDebuggerTarget;
-  #lastMainFrameDocUrl?: string;
+  #childFrameDocUrls = new WeakMap<Frame, string>();
   #managedNavigationDepth = 0;
   #debuggerNeedsResync = false;
 
@@ -126,38 +126,61 @@ export class TargetState {
 
   #onFrameNavigated = (frame: Frame): void => {
     const page = this.#selectedPage;
-    if (!page || frame !== page.mainFrame()) {
+    if (!page) {
       return;
     }
+
+    if (frame === page.mainFrame()) {
+      // Do NOT clear DOM breakpoints or force debugger resync on main-frame
+      // framenavigated: SPA history.pushState/replaceState fires framenavigated
+      // without unloading the document. Full-document navigations are handled
+      // by #onDomContentLoaded.
+      if (this.#managedNavigationDepth > 0) {
+        return;
+      }
+      if (
+        this.#frameSelection.kind === 'child' &&
+        (isFrameDetached(this.#frameSelection.frame) ||
+          !pageContainsFrame(page, this.#frameSelection.frame))
+      ) {
+        this.#frameSelection = {
+          kind: 'invalidated',
+          reason: 'The selected iframe was detached by the page.',
+        };
+      }
+      if (
+        this.#attachedDebugger?.frame &&
+        (isFrameDetached(this.#attachedDebugger.frame) ||
+          !pageContainsFrame(page, this.#attachedDebugger.frame))
+      ) {
+        this.#attachedDebugger = undefined;
+      }
+      return;
+    }
+
+    // Child frame navigation (same-origin iframe or OOPIF transitioning
+    // cross-origin <-> same-origin).
     const nextDocUrl = stripUrlHash(frame.url());
-    const prevDocUrl = this.#lastMainFrameDocUrl;
-    this.#lastMainFrameDocUrl = nextDocUrl;
+    const prevDocUrl = this.#childFrameDocUrls.get(frame);
+    this.#childFrameDocUrls.set(frame, nextDocUrl);
 
     if (this.#managedNavigationDepth > 0) {
       return;
     }
-
     if (prevDocUrl !== undefined && nextDocUrl !== prevDocUrl) {
-      this.#markUnmanagedDocumentNavigation();
-      return;
-    }
-
-    if (
-      this.#frameSelection.kind === 'child' &&
-      (isFrameDetached(this.#frameSelection.frame) ||
-        !pageContainsFrame(page, this.#frameSelection.frame))
-    ) {
-      this.#frameSelection = {
-        kind: 'invalidated',
-        reason: 'The selected iframe was detached by the page.',
-      };
-    }
-    if (
-      this.#attachedDebugger?.frame &&
-      (isFrameDetached(this.#attachedDebugger.frame) ||
-        !pageContainsFrame(page, this.#attachedDebugger.frame))
-    ) {
-      this.#attachedDebugger = undefined;
+      this.#debuggerContext.clearDOMBreakpointsForFrame(frame);
+      this.#sessionProvider.invalidate(frame);
+      if (
+        this.#frameSelection.kind === 'child' &&
+        this.#frameSelection.frame === frame
+      ) {
+        if (this.#debuggerContext.isEnabled()) {
+          this.#debuggerNeedsResync = true;
+        }
+        if (this.#attachedDebugger?.frame === frame) {
+          this.#attachedDebugger = undefined;
+        }
+      }
     }
   };
 
@@ -166,7 +189,6 @@ export class TargetState {
     if (!page) {
       return;
     }
-    this.#lastMainFrameDocUrl = stripUrlHash(page.url());
     if (this.#managedNavigationDepth > 0) {
       return;
     }
@@ -174,7 +196,13 @@ export class TargetState {
   };
 
   #bindPage(page: Page): void {
-    this.#lastMainFrameDocUrl = stripUrlHash(page.url());
+    if (typeof page.frames === 'function') {
+      for (const f of page.frames()) {
+        if (f !== page.mainFrame()) {
+          this.#childFrameDocUrls.set(f, stripUrlHash(f.url()));
+        }
+      }
+    }
     page.on('framedetached', this.#onFrameDetached);
     page.on('framenavigated', this.#onFrameNavigated);
     page.on('domcontentloaded', this.#onDomContentLoaded);
@@ -303,7 +331,6 @@ export class TargetState {
         this.#selectedPage = undefined;
         this.#frameSelection = {kind: 'main'};
         this.#attachedDebugger = undefined;
-        this.#lastMainFrameDocUrl = undefined;
         this.#debuggerNeedsResync = false;
       }
     }
@@ -331,6 +358,7 @@ export class TargetState {
       try {
         return await this.#sessionProvider.getSession(frame);
       } catch (frameError) {
+        this.#sessionProvider.invalidate(frame);
         if (isFrameDetached(frame)) {
           throw frameError;
         }
@@ -356,7 +384,7 @@ export class TargetState {
     frame: Frame | undefined,
     options: {forceReinit?: boolean} = {},
   ): Promise<void> {
-    const client = await this.resolveTargetSession(page, frame);
+    let client = await this.resolveTargetSession(page, frame);
 
     if (
       !options.forceReinit &&
@@ -376,7 +404,24 @@ export class TargetState {
     this.#attachedDebugger = undefined;
 
     try {
-      await this.#debuggerContext.enable(client);
+      try {
+        await this.#debuggerContext.enable(client);
+      } catch (enableError) {
+        if (frame && !isFrameDetached(frame)) {
+          // A cached OOPIF session can close when the child frame navigates to
+          // a same-origin URL; evict the stale frame session and re-resolve.
+          this.#sessionProvider.invalidate(frame);
+          const fallbackClient = await this.resolveTargetSession(page, frame);
+          if (fallbackClient !== client) {
+            client = fallbackClient;
+            await this.#debuggerContext.enable(client);
+          } else {
+            throw enableError;
+          }
+        } else {
+          throw enableError;
+        }
+      }
       if (savedBreakpoints.length > 0) {
         await this.#debuggerContext.restoreBreakpoints(savedBreakpoints);
       }
@@ -394,16 +439,18 @@ export class TargetState {
 
   /**
    * Ensures DebuggerContext is enabled and attached to the currently selected
-   * (page, frame) target. Safe and cheap to call on every debugger tool call:
-   * when already attached to the current target and no unmanaged document
-   * navigation occurred, performs zero CDP calls.
+   * (page, frame) target. Throws CONFLICT if the selected child iframe was
+   * asynchronously detached by the page so debugger tools never silently fall
+   * back to the main page.
    */
   async ensureDebuggerAttached(): Promise<void> {
     if (!this.#selectedPage) {
       return;
     }
     const page = this.getSelectedPage();
-    const childFrame = this.getSelectedChildFrame();
+    const selectedFrame = this.getSelectedFrame();
+    const childFrame =
+      selectedFrame === page.mainFrame() ? undefined : selectedFrame;
 
     if (this.#debuggerNeedsResync && !this.#debuggerContext.isPaused()) {
       await this.#attachDebuggerToTarget(page, childFrame, {forceReinit: true});
@@ -496,6 +543,12 @@ export class TargetState {
     this.#frameSelection = desiredFrame
       ? {kind: 'child', frame: desiredFrame}
       : {kind: 'main'};
+    if (desiredFrame) {
+      this.#childFrameDocUrls.set(
+        desiredFrame,
+        stripUrlHash(desiredFrame.url()),
+      );
+    }
   }
 
   async resetSelectedFrame(): Promise<void> {
@@ -521,9 +574,6 @@ export class TargetState {
         0,
         this.#managedNavigationDepth - 1,
       );
-      if (this.#selectedPage && !this.#selectedPage.isClosed()) {
-        this.#lastMainFrameDocUrl = stripUrlHash(this.#selectedPage.url());
-      }
     }
   }
 
@@ -557,7 +607,6 @@ export class TargetState {
     }
     this.#attachedDebugger = undefined;
     this.#frameSelection = {kind: 'main'};
-    this.#lastMainFrameDocUrl = undefined;
     this.#debuggerNeedsResync = false;
   }
 }

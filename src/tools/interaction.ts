@@ -307,7 +307,7 @@ export const fillElement = defineTool({
           await element.focus();
           // Collapse any existing text selection to the end so append mode
           // inserts after existing content rather than overwriting selected text.
-          await element.evaluate(node => {
+          const collapsed = await element.evaluate(node => {
             if (
               node instanceof HTMLInputElement ||
               node instanceof HTMLTextAreaElement
@@ -315,8 +315,15 @@ export const fillElement = defineTool({
               const len = node.value.length;
               try {
                 node.setSelectionRange(len, len);
+                return true;
               } catch {
-                // Input types such as email/number do not support setSelectionRange.
+                // Input types such as number/email reject setSelectionRange;
+                // reassigning value clears the active selection and places the
+                // caret at the end without firing extra user input events.
+                const current = node.value;
+                node.value = '';
+                node.value = current;
+                return true;
               }
             } else if (node instanceof HTMLElement && node.isContentEditable) {
               const selection = window.getSelection();
@@ -327,8 +334,13 @@ export const fillElement = defineTool({
                 selection.removeAllRanges();
                 selection.addRange(range);
               }
+              return true;
             }
+            return false;
           });
+          if (!collapsed) {
+            await element.press('ArrowRight', {timeout});
+          }
           throwIfAbortedBeforeAction(request.signal, 'fill');
           await element.type(value, {timeout});
         }
@@ -413,6 +425,27 @@ export const pressKey = defineTool({
         'key press',
         request.signal,
         async element => {
+          const isDisabled = await element.isDisabled().catch(() => false);
+          if (isDisabled) {
+            throw new ToolError(
+              'PRECONDITION_FAILED',
+              `Matched element at index ${explicitIndex ?? 0} is disabled and cannot receive keyboard focus.`,
+            );
+          }
+          await element.focus();
+          const focused = await element.evaluate(node => {
+            const active = document.activeElement;
+            return (
+              active === node || (active !== null && node.contains(active))
+            );
+          });
+          if (!focused) {
+            throw new ToolError(
+              'PRECONDITION_FAILED',
+              `Matched element at index ${explicitIndex ?? 0} cannot receive keyboard focus.`,
+            );
+          }
+          throwIfAbortedBeforeAction(request.signal, 'key press');
           await element.press(key, {timeout});
         },
       );

@@ -40,12 +40,14 @@ export interface DomBreakpointInfo {
   selector: string;
   index: number;
   type: DomBreakpointType;
+  frameRef?: unknown;
 }
 
 export interface DomFrameScope {
   url: string;
   name: string;
   childPath: number[];
+  frameRef?: unknown;
 }
 
 export interface BreakpointInfo {
@@ -56,6 +58,8 @@ export interface BreakpointInfo {
   columnNumber: number;
   condition?: string;
   isRegex?: boolean;
+  /** True only for URL-backed breakpoints (Debugger.setBreakpointByUrl). */
+  restorable?: boolean;
   locations: Array<{
     scriptId: string;
     lineNumber: number;
@@ -990,10 +994,25 @@ export class DebuggerContext {
     this.#urlToScripts.clear();
     // DOM nodes belong to the previous document and cannot survive navigation.
     this.#domBreakpoints.clear();
+    // ScriptId-bound breakpoints (Debugger.setBreakpoint) cannot survive
+    // navigation because Chrome assigns fresh scriptIds on reload.
+    for (const [id, bp] of this.#breakpoints) {
+      if (bp.restorable === false || !bp.url) {
+        this.#breakpoints.delete(id);
+      }
+    }
   }
 
   clearDOMBreakpoints(): void {
     this.#domBreakpoints.clear();
+  }
+
+  clearDOMBreakpointsForFrame(frameRef: unknown): void {
+    for (const [id, bp] of this.#domBreakpoints) {
+      if (bp.frameRef === frameRef) {
+        this.#domBreakpoints.delete(id);
+      }
+    }
   }
 
   /**
@@ -1011,9 +1030,9 @@ export class DebuggerContext {
     this.#breakpoints.clear();
 
     for (const bp of breakpoints) {
-      if (!bp.url) {
-        // Inline/eval breakpoints bound by scriptId cannot be restored across
-        // debugger session rebuilds.
+      if (bp.restorable === false || !bp.url) {
+        // ScriptId-bound or inline/eval breakpoints cannot be restored across
+        // navigation or debugger session rebuilds.
         continue;
       }
       try {
@@ -1222,10 +1241,11 @@ export class DebuggerContext {
     const rootTree = treeResp.frameTree;
 
     // If this CDP session is already an OOPIF target, its root frame IS the
-    // selected iframe's own document.
+    // selected iframe's own document — even when the OOPIF embeds nested child
+    // iframes of its own.
     if (
-      (!rootTree.childFrames || rootTree.childFrames.length === 0) &&
-      rootTree.frame.url === frameScope.url
+      rootTree.frame.url === frameScope.url &&
+      (rootTree.frame.name ?? '') === frameScope.name
     ) {
       return doc.root.nodeId;
     }
@@ -1366,6 +1386,9 @@ export class DebuggerContext {
       selector,
       index,
       type,
+      ...(frameScope?.frameRef !== undefined
+        ? {frameRef: frameScope.frameRef}
+        : {}),
     };
     this.#domBreakpoints.set(id, breakpoint);
     return {breakpoint, matchedCount: count};
@@ -1450,6 +1473,7 @@ export class DebuggerContext {
       lineNumber,
       columnNumber,
       condition,
+      restorable: true,
       locations: result.locations.map((loc: Protocol.Debugger.Location) => ({
         scriptId: loc.scriptId,
         lineNumber: loc.lineNumber,
@@ -1497,6 +1521,7 @@ export class DebuggerContext {
       lineNumber: actual.lineNumber,
       columnNumber: actual.columnNumber ?? 0,
       condition,
+      restorable: false,
       locations: [
         {
           scriptId: actual.scriptId,

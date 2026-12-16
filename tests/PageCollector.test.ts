@@ -607,6 +607,50 @@ test('getInitiator never misattributes repeated URLs across pre-CDP and post-CDP
   );
 });
 
+test('pending initiator counter decrements on claim and resets on clear past 5000 requests', async () => {
+  const {page} = createFakePage();
+  const {session: cdp} = createFakeCdpSession();
+  const collector = new NetworkCollector(
+    {pages: () => [page]} as unknown as BrowserContext,
+    {getSession: async () => cdp} as unknown as CdpSessionProvider,
+  );
+  await collector.addPage(page);
+  await collector.initCdp();
+  const emitPage = (event: string, arg: unknown) =>
+    (page as unknown as {emit(e: string, a: unknown): void}).emit(event, arg);
+
+  // Emit 5005 pairs where CDP arrives BEFORE Playwright request and is claimed.
+  for (let i = 1; i <= 5005; i++) {
+    cdp.emit('Network.requestWillBeSent', {
+      requestId: `cdp-${i}`,
+      request: {url: 'https://x/loop', method: 'POST'},
+      initiator: {type: 'script', url: `https://x/s-${i}.js`},
+    });
+    const req = createFakeRequest('https://x/loop', {id: `r-${i}`});
+    emitPage('request', req);
+    if (i >= 5000) {
+      assert.equal(
+        collector.getInitiator(page, req)?.url,
+        `https://x/s-${i}.js`,
+        `request ${i} should retain its initiator`,
+      );
+    }
+  }
+
+  collector.clear(page);
+  cdp.emit('Network.requestWillBeSent', {
+    requestId: 'cdp-after-clear',
+    request: {url: 'https://x/loop', method: 'POST'},
+    initiator: {type: 'script', url: 'https://x/after-clear.js'},
+  });
+  const afterReq = createFakeRequest('https://x/loop', {id: 'r-after'});
+  emitPage('request', afterReq);
+  assert.equal(
+    collector.getInitiator(page, afterReq)?.url,
+    'https://x/after-clear.js',
+  );
+});
+
 test('network CDP initialization is deduplicated and does not resolve before ready', async () => {
   const {page} = createFakePage();
   const enabled = Promise.withResolvers<void>();

@@ -10,9 +10,10 @@ import type {Protocol} from 'devtools-protocol';
 
 import {addCdpEventListener, removeCdpEventListener} from './CdpEvents.js';
 import type {CdpSessionProvider} from './CdpSessionProvider.js';
+import {registerWebSocketFrameSignature} from './domains/websocket/analyzeTraffic.js';
 import {logger} from './logger.js';
 import type {RequestInitiator} from './PageCollector.js';
-import type {BrowserContext, Frame, Page} from './third_party/index.js';
+import type {BrowserContext, Page} from './third_party/index.js';
 import {createPositiveIdGenerator} from './utils/idGenerator.js';
 
 /**
@@ -60,6 +61,8 @@ export interface WebSocketData {
   frames: WebSocketFrame[];
   /** Changes whenever retained frames are added or evicted. */
   version: number;
+  /** Persistent signature -> groupId registry so IDs survive frame eviction. */
+  groupIds?: Map<string, string>;
 }
 
 export const MAX_RETAINED_WEBSOCKET_FRAMES = 10_000;
@@ -258,6 +261,21 @@ export class WebSocketCollector {
       return;
     }
 
+    // CDP Network timestamps are monotonic seconds (not Unix epoch). Calibrate
+    // once per page session to convert to real Unix epoch milliseconds while
+    // preserving sub-millisecond inter-frame deltas.
+    let monotonicOffsetMs: number | undefined;
+    const toEpochMs = (cdpTimestampSec: number): number => {
+      const cdpMs = cdpTimestampSec * 1000;
+      if (cdpMs > 1_000_000_000_000) {
+        return Math.round(cdpMs);
+      }
+      if (monotonicOffsetMs === undefined) {
+        monotonicOffsetMs = Date.now() - cdpMs;
+      }
+      return Math.round(cdpMs + monotonicOffsetMs);
+    };
+
     const onCreated = (event: Protocol.Network.WebSocketCreatedEvent): void => {
       const wsData: WebSocketDataWithId = {
         connection: {
@@ -269,6 +287,7 @@ export class WebSocketCollector {
         },
         frames: [],
         version: 0,
+        groupIds: new Map<string, string>(),
       };
       this.#frameStates.set(wsData, {nextIndex: 0});
       wsData[stableIdSymbol] = idGenerator();
@@ -303,7 +322,7 @@ export class WebSocketCollector {
       this.#addFrame(page, wsData, {
         requestId: event.requestId,
         direction: 'sent',
-        timestamp: event.timestamp * 1000, // Convert to ms
+        timestamp: toEpochMs(event.timestamp),
         opcode: event.response.opcode,
         payloadData: event.response.payloadData,
         index: 0,
@@ -322,7 +341,7 @@ export class WebSocketCollector {
       this.#addFrame(page, wsData, {
         requestId: event.requestId,
         direction: 'received',
-        timestamp: event.timestamp * 1000, // Convert to ms
+        timestamp: toEpochMs(event.timestamp),
         opcode: event.response.opcode,
         payloadData: event.response.payloadData,
         index: 0,
@@ -337,13 +356,14 @@ export class WebSocketCollector {
       }
 
       wsData.connection.status = 'closed';
-      wsData.connection.closedAt = event.timestamp * 1000;
+      wsData.connection.closedAt = toEpochMs(event.timestamp);
     };
 
-    const onFrameNavigated = (frame: Frame): void => {
-      if (frame === page.mainFrame()) {
-        this.#splitAfterNavigation(page);
-      }
+    // Only split navigation buckets on genuine full-document loads
+    // (domcontentloaded), NEVER on framenavigated which fires on SPA
+    // history.pushState/replaceState while WebSockets stay open.
+    const onDomContentLoaded = (): void => {
+      this.#splitAfterNavigation(page);
     };
 
     const cleanup = () => {
@@ -355,7 +375,7 @@ export class WebSocketCollector {
         onFrameReceived,
       );
       removeCdpEventListener(client, 'Network.webSocketClosed', onClosed);
-      page.off('framenavigated', onFrameNavigated);
+      page.off('domcontentloaded', onDomContentLoaded);
     };
 
     let listenersAttached = false;
@@ -369,7 +389,7 @@ export class WebSocketCollector {
         onFrameReceived,
       );
       addCdpEventListener(client, 'Network.webSocketClosed', onClosed);
-      page.on('framenavigated', onFrameNavigated);
+      page.on('domcontentloaded', onDomContentLoaded);
       listenersAttached = true;
 
       await client.send('Network.enable');
@@ -392,17 +412,42 @@ export class WebSocketCollector {
       return;
     }
 
-    // Add a new navigation
-    navigations.unshift([]);
-    const removedNavigations = navigations.splice(this.#maxNavigationSaved);
-    for (const navigation of removedNavigations) {
-      for (const ws of navigation) {
-        this.#removeConnection(page, ws);
+    // Keep still-open connections in the current navigation bucket (e.g.,
+    // sockets opened before domcontentloaded or kept alive across SPA routes),
+    // and archive only closed connections into the previous bucket.
+    const current = navigations[0] ?? [];
+    const stillOpen: WebSocketDataWithId[] = [];
+    const archived: WebSocketDataWithId[] = [];
+    for (const ws of current) {
+      if (ws.connection.status === 'closed') {
+        archived.push(ws);
+      } else {
+        stillOpen.push(ws);
       }
     }
 
-    // Event handlers close over this map, so clear it in place.
-    this.#connectionMap.get(page)?.clear();
+    if (archived.length > 0) {
+      navigations[0] = archived;
+      navigations.unshift(stillOpen);
+      const removedNavigations = navigations.splice(this.#maxNavigationSaved);
+      for (const navigation of removedNavigations) {
+        for (const ws of navigation) {
+          this.#removeConnection(page, ws);
+        }
+      }
+    } else {
+      navigations[0] = stillOpen;
+    }
+
+    // Keep any still-open connections mapped so frames are never dropped.
+    const connectionMap = this.#connectionMap.get(page);
+    if (connectionMap) {
+      for (const [reqId, ws] of connectionMap) {
+        if (ws.connection.status === 'closed') {
+          connectionMap.delete(reqId);
+        }
+      }
+    }
   }
 
   #addFrame(
@@ -421,6 +466,9 @@ export class WebSocketCollector {
       frame.opcode === 2
         ? Buffer.from(frame.payloadData, 'base64').length
         : Buffer.byteLength(frame.payloadData, 'utf8');
+    if (owner.groupIds) {
+      registerWebSocketFrameSignature(owner.groupIds, frame);
+    }
     owner.frames.push(frame);
     owner.version++;
     budget.queue.push({owner, frame});

@@ -141,6 +141,28 @@ function generateGroupId(index: number): string {
 // ============================================================================
 
 /**
+ * Registers a frame's group signature in the connection's persistent ID map on
+ * arrival so group IDs stay permanently stable even after frame eviction.
+ */
+export function registerWebSocketFrameSignature(
+  groupIdRegistry: Map<string, string>,
+  frame: Pick<
+    WebSocketFrame,
+    'direction' | 'opcode' | 'payloadData' | 'payloadBytes'
+  >,
+): string {
+  const head4B = getHead4B(frame.payloadData, frame.opcode);
+  const sizeCategory = getSizeCategory(frame.payloadBytes);
+  const key = `${frame.direction}:${head4B}:${sizeCategory}`;
+  let id = groupIdRegistry.get(key);
+  if (!id) {
+    id = generateGroupId(groupIdRegistry.size);
+    groupIdRegistry.set(key, id);
+  }
+  return id;
+}
+
+/**
  * Analyze WebSocket frames with new grouping strategy: Direction + Head4B + SizeCategory
  */
 export function analyzeWebSocketFramesV2(
@@ -148,6 +170,7 @@ export function analyzeWebSocketFramesV2(
   wsid: number,
   url: string,
   frameIndices?: number[],
+  groupIdRegistry?: Map<string, string>,
 ): TrafficSummary {
   const sentCount = frames.filter(f => f.direction === 'sent').length;
   const receivedCount = frames.filter(f => f.direction === 'received').length;
@@ -197,13 +220,18 @@ export function analyzeWebSocketFramesV2(
     group.maxSize = Math.max(group.maxSize, size);
   });
 
-  // Assign stable group IDs in first-seen signature order (Map insertion
-  // order) so existing group IDs never flip to a different message type when
-  // later frames change relative counts; display groups sorted by count desc.
-  const groupEntries = Array.from(groupMap.entries()).map(([, group], idx) => ({
-    id: generateGroupId(idx),
-    group,
-  }));
+  // Assign stable group IDs using a persistent per-connection registry when
+  // available (surviving 10,000-frame eviction), falling back to first-seen
+  // signature order. Display groups sorted by count desc.
+  const registry = groupIdRegistry ?? new Map<string, string>();
+  const groupEntries = Array.from(groupMap.entries()).map(([key, group]) => {
+    let id = registry.get(key);
+    if (!id) {
+      id = generateGroupId(registry.size);
+      registry.set(key, id);
+    }
+    return {id, group};
+  });
   groupEntries.sort((a, b) => b.group.indices.length - a.group.indices.length);
 
   const groups: MessageGroupV2[] = [];

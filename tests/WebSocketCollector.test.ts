@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import type {CdpSessionProvider} from '../src/CdpSessionProvider.js';
+import {analyzeWebSocketFramesV2} from '../src/domains/websocket/analyzeTraffic.js';
 import type {
   BrowserContext,
   CDPSession,
@@ -137,6 +138,38 @@ test('WebSocket frames use stable indices and a count-bounded generation', async
   );
   assert.equal(ws.frames.length, 3);
   assert.equal(ws.version, 5, 'four additions plus one eviction');
+  assert.ok(
+    ws.frames[0].timestamp > 1_700_000_000_000,
+    'monotonic CDP timestamp must be calibrated to Unix epoch ms',
+  );
+});
+
+test('WebSocket persistent groupIds survive frame eviction', async () => {
+  const {collector, page, session} = createFixture({
+    maxFrames: 3,
+    maxBytes: 1000,
+  });
+  await collector.addPage(page);
+  createConnection(session);
+
+  emitFrame(session, 'AAAA-0');
+  emitFrame(session, 'BBBB-1');
+  emitFrame(session, 'AAAA-2');
+  // 4th frame evicts frame 0 (AAAA-0), leaving [BBBB-1, AAAA-2, BBBB-3].
+  emitFrame(session, 'BBBB-3');
+
+  const ws = collector.getData(page)[0];
+  const summary = analyzeWebSocketFramesV2(
+    ws.frames,
+    1,
+    ws.connection.url,
+    undefined,
+    ws.groupIds,
+  );
+  const groupA = summary.groups.find(g => g.id === 'A');
+  const groupB = summary.groups.find(g => g.id === 'B');
+  assert.equal(groupA?.head4B, '41414141');
+  assert.equal(groupB?.head4B, '42424242');
 });
 
 test('WebSocket byte budget uses decoded binary bytes and evicts globally', async () => {
