@@ -393,4 +393,119 @@ test('set_breakpoint(text) converts inline script coordinates using startLine an
   ]);
   assert.equal(structured.lineNumber, 4);
   assert.equal(structured.columnNumber, 25);
+
+  // Case 3: inline <script> with //# sourceURL=... (hasSourceURL=true) stays at (0, 0) origin
+  calls.length = 0;
+  await setBreakpoint.handler(
+    {params: {text: 'window.targetMark'}},
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (val: Record<string, unknown>) =>
+        Object.assign(structured, val),
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        searchInScripts: async () => ({
+          query: 'window.targetMark',
+          searchedScripts: 1,
+          failedScripts: 0,
+          matches: [
+            {
+              scriptId: 'inline-named',
+              url: 'fixture-named.js',
+              lineNumber: 2,
+              lineContent: '  window.targetMark = 42;',
+            },
+          ],
+        }),
+        getScriptSource: async () => ({
+          scriptSource:
+            'window.run = function() {\n  window.a = 1;\n  window.targetMark = 42;\n};\n//# sourceURL=fixture-named.js',
+        }),
+        getScriptById: () => ({
+          scriptId: 'inline-named',
+          url: 'fixture-named.js',
+          startLine: 10,
+          startColumn: 8,
+          endLine: 14,
+          endColumn: 30,
+          hash: 'h3',
+          hasSourceURL: true,
+        }),
+        setBreakpoint: async (url: string, line: number, col: number) => {
+          calls.push({url, line, col});
+          return {
+            breakpointId: 'bp-3',
+            url,
+            lineNumber: line,
+            columnNumber: col,
+            restorable: true,
+            locations: [
+              {scriptId: 'inline-named', lineNumber: line, columnNumber: col},
+            ],
+          };
+        },
+      },
+    } as never,
+  );
+  assert.deepEqual(calls, [{url: 'fixture-named.js', line: 2, col: 2}]);
+  assert.equal(structured.lineNumber, 3);
+  assert.equal(structured.columnNumber, 2);
+});
+
+test('set_breakpoint(text) refuses with CDP_ERROR on partial search failure instead of picking another script', async () => {
+  let setBreakpointCalls = 0;
+  const ctx = {
+    debuggerContext: {
+      isEnabled: () => true,
+      searchInScripts: async () => ({
+        query: 'demo()',
+        searchedScripts: 1,
+        failedScripts: 1,
+        matches: [
+          {
+            scriptId: 's-2',
+            url: 'http://127.0.0.1/demo2.js',
+            lineNumber: 0,
+            lineContent: 'demo();',
+          },
+        ],
+      }),
+      getScriptSource: async () => ({scriptSource: 'demo();'}),
+      getScriptById: () => ({
+        scriptId: 's-2',
+        url: 'http://127.0.0.1/demo2.js',
+        startLine: 0,
+        startColumn: 0,
+        endLine: 0,
+        endColumn: 7,
+        hash: 'h',
+      }),
+      setBreakpoint: async () => {
+        setBreakpointCalls++;
+        throw new Error('must not be called');
+      },
+    },
+  } as never;
+  const noopRes = {
+    appendResponseLine: () => undefined,
+    setStructuredContent: () => undefined,
+  } as never;
+
+  for (const occurrence of [1, 2]) {
+    await assert.rejects(
+      setBreakpoint.handler(
+        {params: {text: 'demo()', occurrence}},
+        noopRes,
+        ctx,
+      ),
+      (error: unknown) =>
+        error instanceof ToolError &&
+        error.code === 'CDP_ERROR' &&
+        error.message.includes('incomplete') &&
+        error.message.includes('1 of 2'),
+    );
+  }
+  assert.equal(setBreakpointCalls, 0);
 });

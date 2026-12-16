@@ -435,13 +435,16 @@ test('search_in_sources handles lone CR scripts and zero-width EOF regex matches
     } as never,
   );
   const [crHit] = crOut.matches as Array<{
+    lineNumber: number;
     columnNumber: number;
     offset: number;
     lineContent: string;
   }>;
-  assert.equal(crHit.columnNumber, crSource.indexOf('crTarget'));
+  // crSource has 2 ECMAScript lines split by \r: "const a = 1;" (line 1) and "const crTarget = 2;" (line 2)
+  assert.equal(crHit.lineNumber, 2);
+  assert.equal(crHit.columnNumber, 'const '.length);
   assert.equal(crHit.offset, crSource.indexOf('crTarget'));
-  assert.match(crHit.lineContent, /crTarget/);
+  assert.equal(crHit.lineContent, 'const crTarget = 2;');
 
   // 2. Regex "$" matching at EOF returns offset === source.length, which get_script_source accepts.
   const exactSource = `//${'z'.repeat(3998)}`;
@@ -504,4 +507,45 @@ test('search_in_sources handles lone CR scripts and zero-width EOF regex matches
   assert.equal(readAtEof.startOffset, 4000);
   assert.equal(readAtEof.endOffset, 4000);
   assert.equal(readAtEof.source, '');
+});
+
+test('get_script_source reports accurate out-of-range error when only endLine is below inline script start', async () => {
+  await assert.rejects(
+    getScriptSource.handler(
+      {
+        params: zod.object(getScriptSource.schema).parse({
+          scriptId: '4',
+          endLine: 50,
+        }),
+      },
+      {
+        appendResponseLine: () => undefined,
+        setStructuredContent: () => undefined,
+      } as never,
+      {
+        debuggerContext: {
+          isEnabled: () => true,
+          getScriptById: () => ({
+            scriptId: '4',
+            url: 'http://127.0.0.1/page.html',
+            startLine: 99,
+            startColumn: 8,
+            endLine: 103,
+            endColumn: 0,
+            hash: 'h',
+            hasSourceURL: false,
+          }),
+          getScriptSource: async () => ({
+            scriptSource: 'l1\nl2\nl3\nl4\nl5',
+          }),
+        },
+      } as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError &&
+      error.code === 'INVALID_ARGUMENT' &&
+      error.message.includes('endLine (50)') &&
+      error.message.includes('100-104') &&
+      !error.message.includes('startLine (100)'),
+  );
 });

@@ -6,11 +6,13 @@
 
 import type {DomFrameScope} from '../DebuggerContext.js';
 import {
-  assertSearchCoverage,
+  assertCompleteSearchForMutation,
   buildScriptLineIndex,
+  buildSearchLineIndex,
   documentToScriptLocation,
   findAllLiteralOccurrencesInLine,
   getRawLineAt,
+  offsetToScriptLocation,
   scriptToDocumentLocation,
   type ScriptLineIndex,
 } from '../domains/sources/sourceCoordinates.js';
@@ -671,7 +673,7 @@ export const setBreakpoint = defineTool({
           isRegex: false,
           urlFilter,
         });
-        assertSearchCoverage(
+        assertCompleteSearchForMutation(
           searchResult.searchedScripts ?? 0,
           searchResult.failedScripts ?? 0,
         );
@@ -700,7 +702,10 @@ export const setBreakpoint = defineTool({
         // searchText appears multiple times on the same line (common in
         // minified bundles). Expand every occurrence on each matched line so
         // occurrence=2..N targets exact columns.
-        const sourceCache = new Map<string, ScriptLineIndex>();
+        const sourceCache = new Map<
+          string,
+          {searchIndex: ScriptLineIndex; esIndex: ScriptLineIndex}
+        >();
         const occurrences: Array<{
           scriptId: string;
           url: string;
@@ -709,16 +714,23 @@ export const setBreakpoint = defineTool({
           lineText: string;
         }> = [];
         for (const lineMatch of lineMatches) {
-          let lineIndex = sourceCache.get(lineMatch.scriptId);
-          if (!lineIndex) {
+          let indices = sourceCache.get(lineMatch.scriptId);
+          if (!indices) {
             const src = await debugger_.getScriptSource(lineMatch.scriptId);
-            lineIndex = buildScriptLineIndex(src.scriptSource);
-            sourceCache.set(lineMatch.scriptId, lineIndex);
+            indices = {
+              searchIndex: buildSearchLineIndex(src.scriptSource),
+              esIndex: buildScriptLineIndex(src.scriptSource),
+            };
+            sourceCache.set(lineMatch.scriptId, indices);
           }
-          const indexedLine = getRawLineAt(lineIndex, lineMatch.lineNumber);
-          let lineText = indexedLine ?? lineMatch.lineContent;
+          const searchLine = getRawLineAt(
+            indices.searchIndex,
+            lineMatch.lineNumber,
+          );
+          let lineText = searchLine ?? lineMatch.lineContent;
           let cols = findAllLiteralOccurrencesInLine(lineText, searchText);
-          if (cols.length === 0 && indexedLine !== undefined) {
+          let usedSourceLine = searchLine !== undefined;
+          if (cols.length === 0 && usedSourceLine) {
             const fallbackCols = findAllLiteralOccurrencesInLine(
               lineMatch.lineContent,
               searchText,
@@ -726,17 +738,32 @@ export const setBreakpoint = defineTool({
             if (fallbackCols.length > 0) {
               lineText = lineMatch.lineContent;
               cols = fallbackCols;
+              usedSourceLine = false;
             }
           }
           if (cols.length > 0) {
             for (const col of cols) {
-              occurrences.push({
-                scriptId: lineMatch.scriptId,
-                url: lineMatch.url,
-                lineNumber: lineMatch.lineNumber,
-                columnNumber: col,
-                lineText,
-              });
+              if (usedSourceLine) {
+                const offset =
+                  indices.searchIndex.lineStarts[lineMatch.lineNumber] + col;
+                const esLoc = offsetToScriptLocation(indices.esIndex, offset);
+                occurrences.push({
+                  scriptId: lineMatch.scriptId,
+                  url: lineMatch.url,
+                  lineNumber: esLoc.lineNumber,
+                  columnNumber: esLoc.columnNumber,
+                  lineText:
+                    getRawLineAt(indices.esIndex, esLoc.lineNumber) ?? lineText,
+                });
+              } else {
+                occurrences.push({
+                  scriptId: lineMatch.scriptId,
+                  url: lineMatch.url,
+                  lineNumber: lineMatch.lineNumber,
+                  columnNumber: col,
+                  lineText,
+                });
+              }
             }
           } else {
             occurrences.push({

@@ -20,6 +20,7 @@ export interface ScriptInfo {
   endColumn: number;
   hash: string;
   sourceMapURL?: string;
+  hasSourceURL?: boolean;
 }
 
 export type PauseOnExceptionsState = 'none' | 'uncaught' | 'all';
@@ -321,6 +322,7 @@ export class DebuggerContext {
       endColumn: event.endColumn,
       hash: event.hash,
       sourceMapURL: event.sourceMapURL,
+      hasSourceURL: event.hasSourceURL,
     };
 
     const frameId = (

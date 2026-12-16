@@ -303,6 +303,67 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
           });
           res.end('const crFirst = 1;\rconst crTargetToken = 2;');
           return;
+        case '/coord-matrix':
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+          res.end(
+            [
+              '<!doctype html>',
+              '<html><body>',
+              '<script>',
+              'window.plainMulti = function() {',
+              '  window.__m = [null, null, null];',
+              '  window.__m[0] = 1;',
+              '  window.__m[1] = 2; // markPlainMulti',
+              '  window.__m[2] = 3;',
+              '};',
+              '</script>',
+              '    <script>window.plainSingle = function() { window.__m = [null, null, null]; window.__m[0] = 1; window.__m[1] = 2; /* markPlainSingle */ window.__m[2] = 3; };</script>',
+              '<script>',
+              'window.namedMulti = function() {',
+              '  window.__m = [null, null, null];',
+              '  window.__m[0] = 1;',
+              '  window.__m[1] = 2; // markNamedMulti',
+              '  window.__m[2] = 3;',
+              '};',
+              '//# sourceURL=fixture-named-multi.js',
+              '</script>',
+              '    <script>window.namedSingle = function() { window.__m = [null, null, null]; window.__m[0] = 1; window.__m[1] = 2; /* markNamedSingle */ window.__m[2] = 3; }; //# sourceURL=fixture-named-single.js</script>',
+              '<script src="/lt-lf.js"></script>',
+              '<script src="/lt-crlf.js"></script>',
+              '<script src="/lt-cr.js"></script>',
+              '<script src="/lt-ls.js"></script>',
+              '<script src="/lt-ps.js"></script>',
+              '</body></html>',
+            ].join('\n'),
+          );
+          return;
+        case '/lt-lf.js':
+        case '/lt-crlf.js':
+        case '/lt-cr.js':
+        case '/lt-ls.js':
+        case '/lt-ps.js': {
+          const map: Record<string, [string, string]> = {
+            '/lt-lf.js': ['\n', 'LF'],
+            '/lt-crlf.js': ['\r\n', 'CRLF'],
+            '/lt-cr.js': ['\r', 'CR'],
+            '/lt-ls.js': ['\u2028', 'LS'],
+            '/lt-ps.js': ['\u2029', 'PS'],
+          };
+          const [sep, tag] = map[url.pathname];
+          res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+          });
+          res.end(
+            [
+              `window.runLT_${tag} = function() {`,
+              '  window.__m = [null, null, null]; window.__m[0] = 1;',
+              `  window.__m[1] = 2; // markLT_${tag}`,
+              '  window.__m[2] = 3;',
+              '};',
+            ].join(sep),
+          );
+          return;
+        }
         case '/ran':
           fixtureState.ranCount++;
           res.writeHead(200, {'Content-Type': 'application/json'});
@@ -2524,5 +2585,156 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(eofRead.structured?.data?.startOffset, 4000);
     assert.equal(eofRead.structured?.data?.endOffset, 4000);
     assert.equal(eofRead.structured?.data?.source, '');
+  });
+
+  await test('cross-tool coordinate matrix: plain/sourceURL inline scripts and all 5 ECMAScript line terminators', async () => {
+    await callTool('navigate_page', {url: `${baseUrl}/coord-matrix`});
+
+    const waitPausedAndVerify = async (fnName: string, label: string) => {
+      await callTool('evaluate_script', {
+        mainWorld: true,
+        function: `() => { setTimeout(() => window.${fnName}(), 15); return true; }`,
+      });
+      let paused = false;
+      for (let i = 0; i < 40; i++) {
+        const info = await callTool('get_paused_info', {includeScopes: false});
+        if (info.structured?.data?.paused === true) {
+          paused = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 35));
+      }
+      assert.equal(paused, true, `Expected debugger pause for ${label}`);
+      // Verify we paused AT statement 2 (after __m[0]=1, BEFORE __m[1]=2).
+      const state = await callTool('evaluate_script', {
+        function: '() => window.__m',
+      });
+      assert.deepEqual(
+        state.structured?.data?.value,
+        [1, null, null],
+        `Wrong pause statement for ${label}`,
+      );
+      await callTool('pause_or_resume', {action: 'resume'});
+      await callTool('remove_breakpoint', {action: 'remove_all'});
+    };
+
+    const verifyCase = async (spec: {
+      label: string;
+      fnName: string;
+      query: string;
+      urlFilter: string;
+      expectedLine?: number;
+    }) => {
+      const searchRes = await callTool('search_in_sources', {
+        query: spec.query,
+        urlFilter: spec.urlFilter,
+      });
+      assert.equal(
+        searchRes.isError,
+        false,
+        `${spec.label}: ${searchRes.text}`,
+      );
+      const [hit] = searchRes.structured?.data?.matches as Array<{
+        scriptId: string;
+        lineNumber: number;
+        columnNumber: number;
+        offset: number;
+      }>;
+      assert.ok(hit, `${spec.label}: expected search match`);
+      if (spec.expectedLine !== undefined) {
+        assert.equal(
+          hit.lineNumber,
+          spec.expectedLine,
+          `${spec.label}: unexpected lineNumber`,
+        );
+      }
+
+      // Verify offset slice and line-range read BOTH return the exact target.
+      const byOffset = await callTool('get_script_source', {
+        scriptId: hit.scriptId,
+        offset: hit.offset,
+        length: 40,
+      });
+      assert.ok(
+        String(byOffset.structured?.data?.source).includes(spec.query),
+        `${spec.label}: offset slice missed query`,
+      );
+      const byLine = await callTool('get_script_source', {
+        scriptId: hit.scriptId,
+        startLine: hit.lineNumber,
+        endLine: hit.lineNumber,
+      });
+      assert.equal(byLine.isError, false, `${spec.label}: ${byLine.text}`);
+      assert.ok(
+        String(byLine.structured?.data?.source).includes(spec.query),
+        `${spec.label}: startLine/endLine missed query`,
+      );
+
+      // Verify set_breakpoint(scriptId, lineNumber, columnNumber) pauses at exact statement.
+      const bpId = await callTool('set_breakpoint', {
+        scriptId: hit.scriptId,
+        lineNumber: hit.lineNumber,
+        columnNumber: hit.columnNumber,
+      });
+      assert.equal(bpId.isError, false, `${spec.label} byId: ${bpId.text}`);
+      await waitPausedAndVerify(spec.fnName, `${spec.label} (by scriptId)`);
+
+      // Verify set_breakpoint(text=...) ALSO pauses at exact statement.
+      const bpText = await callTool('set_breakpoint', {
+        text: spec.query,
+        urlFilter: spec.urlFilter,
+      });
+      assert.equal(
+        bpText.isError,
+        false,
+        `${spec.label} byText: ${bpText.text}`,
+      );
+      await waitPausedAndVerify(spec.fnName, `${spec.label} (by text)`);
+    };
+
+    // 4 inline script variants (plain vs sourceURL x multi-line vs single-line)
+    await verifyCase({
+      label: 'plain multi-line inline',
+      fnName: 'plainMulti',
+      query: 'window.__m[1] = 2; // markPlainMulti',
+      urlFilter: 'coord-matrix',
+    });
+    await verifyCase({
+      label: 'plain single-line inline',
+      fnName: 'plainSingle',
+      query: 'window.__m[1] = 2; /* markPlainSingle */',
+      urlFilter: 'coord-matrix',
+    });
+    await verifyCase({
+      label: 'sourceURL multi-line inline',
+      fnName: 'namedMulti',
+      query: 'window.__m[1] = 2; // markNamedMulti',
+      urlFilter: 'fixture-named-multi.js',
+      expectedLine: 5,
+    });
+    await verifyCase({
+      label: 'sourceURL single-line inline',
+      fnName: 'namedSingle',
+      query: 'window.__m[1] = 2; /* markNamedSingle */',
+      urlFilter: 'fixture-named-single.js',
+      expectedLine: 1,
+    });
+
+    // 5 ECMAScript line terminators (LF, CRLF, CR, U+2028, U+2029)
+    for (const [slug, tag] of [
+      ['lt-lf.js', 'LF'],
+      ['lt-crlf.js', 'CRLF'],
+      ['lt-cr.js', 'CR'],
+      ['lt-ls.js', 'LS'],
+      ['lt-ps.js', 'PS'],
+    ] as const) {
+      await verifyCase({
+        label: `line terminator ${tag}`,
+        fnName: `runLT_${tag}`,
+        query: `window.__m[1] = 2; // markLT_${tag}`,
+        urlFilter: slug,
+        expectedLine: 3,
+      });
+    }
   });
 });
