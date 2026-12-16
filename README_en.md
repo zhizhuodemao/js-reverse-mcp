@@ -1,24 +1,50 @@
 # JS Reverse MCP
 
-[中文](README.md) · [39 tools](docs/tool-reference.md) · [Upgrade from 4.x](docs/migration-v5.md)
+[中文](README.md) · [39 tools](docs/tool-reference.md) · [Architecture & Design](docs/design.en.md) · [Upgrade from 4.x](docs/migration-v5.md)
 
-**An MCP server for JavaScript reverse engineering and debugging in Chrome.**
+**An AI-native MCP server for browser JavaScript reverse engineering and dynamic debugging.**
 
-Which function sends the request when you click Save? Ask Claude Code, Codex or Cursor to trace the call stack, find the exact statement in a minified script and pause there to inspect local variables.
+Reshapes Chrome DevTools into orthogonal, low-noise, protocol-level anti-detection primitives so Antigravity, Claude Code, Codex, Cursor, and other MCP clients can trace network evidence, locate code in minified or inline scripts, debug live execution, and verify hypotheses in real Chrome.
 
-## Quick start
+## Design Philosophy (AI-Native)
 
-Install [Node.js](https://nodejs.org/) **22.12.0 or later** and [Google Chrome](https://www.google.com/chrome/) stable. Choose one setup method.
+> **Highest Principle**: Every tool, every parameter, and every returned field must justify what judgment it helps the AI make, what mistake it prevents, or which unnecessary round-trip it eliminates.
 
-| Client      | Run in your terminal                                 |
-| ----------- | ---------------------------------------------------- |
-| Claude Code | `claude mcp add js-reverse -- npx -y js-reverse-mcp` |
-| Codex       | `codex mcp add js-reverse -- npx -y js-reverse-mcp`  |
+- **Mechanism over policy**: Tools expose orthogonal observation and control primitives with explicit hard boundaries, without hardcoding rigid reverse-engineering workflows.
+- **Progressive disclosure**: Evidence retrieval follows **list/filter → bounded detail → exact local export**, keeping minified bundles and large payloads out of the model context by default.
+- **Stealth by default**: Built on `@zhizhuodemao/patchright` (protocol-level stealth, with optional `--cloak` fingerprint patches). Network, WebSocket, and Debugger CDP domains initialize lazily on first use so page loads stay clean.
+- **Honest evidence & state contracts**: Distinguishes _not found_, _not captured_, _search failed_, and _truncated_. Text and `structuredContent` render from a single typed domain result; invalidated targets, parameter conflicts, and uncertain side effects fail explicitly rather than degrading silently.
+
+## Capabilities
+
+All [39 tools](docs/tool-reference.md) are organized into four orthogonal domains:
+
+| Domain                        | Capabilities                                                                                                   |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| **Network & Protocol**        | Filtered HTTP listings and bounded details, `Set-Cookie` provenance, initiator stacks, WebSocket frames/groups |
+| **Sources & Exact Export**    | Search across external, inline, and `eval` scripts, exact offset/line slices, lossless raw or formatted export |
+| **Debugging & Execution**     | Code, XHR, DOM, event, and exception breakpoints; stepping; paused scope inspection; isolated/main/paused eval |
+| **Environment & Interaction** | Multi-page and cross-origin iframe targeting, real input/clicks, init scripts, URL blocking, device emulation  |
+
+## Quick Start
+
+Requires [Node.js](https://nodejs.org/) **>= 22.12.0** and [Google Chrome](https://www.google.com/chrome/) stable.
+
+```bash
+# Antigravity CLI
+agy mcp add js-reverse -- npx -y js-reverse-mcp
+
+# Claude Code
+claude mcp add js-reverse -- npx -y js-reverse-mcp
+
+# Codex
+codex mcp add js-reverse -- npx -y js-reverse-mcp
+```
 
 <details>
-<summary>Cursor, VS Code and other clients</summary>
+<summary>Generic JSON config (Antigravity App / IDE, Cursor, VS Code)</summary>
 
-For Cursor or another client that uses `mcpServers`, merge this entry into its MCP settings.
+Merge this entry into your client's `mcpServers` config:
 
 ```json
 {
@@ -31,7 +57,7 @@ For Cursor or another client that uses `mcpServers`, merge this entry into its M
 }
 ```
 
-For VS Code, you can also run the following command.
+For VS Code, you can also run:
 
 ```bash
 code --add-mcp '{"name":"js-reverse","command":"npx","args":["-y","js-reverse-mcp"]}'
@@ -39,35 +65,12 @@ code --add-mcp '{"name":"js-reverse","command":"npx","args":["-y","js-reverse-mc
 
 </details>
 
-Restart your client and check that `js-reverse` appears in the tool list. Replace the URL in this prompt with a page you have permission to debug.
+## Runtime Modes & Safety Boundaries
 
-> Use js-reverse to open `http://localhost:3000` and list the JavaScript files the page loads. Find the script that renders the home page. Give me the file name, line number and evidence for your conclusion. Leave the page unchanged.
+- **Browser lifecycle**: Launches system Chrome with a dedicated persistent profile by default. Append `--isolated` for an ephemeral session, or see [Connect to an existing Chrome](docs/cdp-endpoint.en.md).
+- **Authorization & filesystem scope**: Only debug pages you are authorized to inspect. Local file tools are unrestricted by default; pass `--allowedRoots /path/to/workspace` to confine file reads/writes (also blocks direct `file:` navigation).
 
-## Why does an input of 5 produce `tok-30`?
-
-The [Chrome integration test](tests/e2e/mcp-e2e.e2e.ts) puts `computeToken` in a single-line `bundle.js`. A line number alone points to the entire bundle. Here's how an assistant can narrow it down.
-
-| Question                               | How to verify it                                                                                                                                                                                                               |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Where does the calculation happen?     | Search for `computeToken` with [`search_in_sources`](docs/tool-reference.md#search_in_sources). Pass the script ID and offset to [`get_script_source`](docs/tool-reference.md#get_script_source) to read the surrounding code. |
-| What value reaches the multiplication? | Use [`set_breakpoint`](docs/tool-reference.md#set_breakpoint) at `const step2=step1*2;` and call `computeToken(5)`. At the pause, [`get_paused_info`](docs/tool-reference.md#get_paused_info) shows `step1 = 15`.              |
-| Does the output match the prediction?  | Use [`step`](docs/tool-reference.md#step) to execute the multiplication, then resume. The test reads back `tok-30`.                                                                                                            |
-
-The function computes `(5 + 10) × 2` and adds the prefix `tok-`.
-
-## More questions to investigate
-
-- **Which code sent a request?** Take the `reqid` from the [request list](docs/tool-reference.md#list_network_requests) and inspect its [initiator stack](docs/tool-reference.md#get_request_initiator). Stacks from before capture started are unavailable.
-- **Which messages did an action trigger?** [Start WebSocket capture](docs/tool-reference.md#list_websocket_connections) before reproducing the action, then inspect [sent and received frames](docs/tool-reference.md#get_websocket_messages) for that connection.
-- **How can I review a truncated preview?** Save the [script source](docs/tool-reference.md#save_script_source) or [request and response](docs/tool-reference.md#save_network_request) to a local file.
-
-## Browser and file access
-
-The server starts system Chrome with a separate persistent profile. Append `--isolated` for a temporary session or [connect to an existing browser](docs/cdp-endpoint.en.md).
-
-**Only debug pages you have permission to inspect.** The client can read and change browser data. File tools have unrestricted local access by default. Append `--allowedRoots /path/to/workspace` to restrict reads and writes to an existing directory. This also blocks direct navigation to `file:` pages.
-
-[Runtime guide](docs/design.en.md) · [All options](docs/tool-reference.md#cli-configuration) · [Patchright](docs/anti-detection-work.en.md) · [CloakBrowser](docs/cloak.en.md) · [Model API setup (Chinese)](docs/model-api-setup.md) · [Development and testing](CONTRIBUTING.md#development-and-testing)
+**Further reading**: [Architecture & runtime contracts](docs/design.en.md) · [CLI options](docs/tool-reference.md#cli-configuration) · [Patchright anti-detection](docs/anti-detection-work.en.md) · [CloakBrowser](docs/cloak.en.md) · [Model API setup (Chinese)](docs/model-api-setup.md) · [Development & contributing](CONTRIBUTING.md)
 
 ## ☁️ Sponsored by IPWO
 

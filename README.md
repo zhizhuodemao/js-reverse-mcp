@@ -1,24 +1,50 @@
 # JS Reverse MCP
 
-[English](README_en.md) · [39 个工具](docs/tool-reference.md) · [从 4.x 升级](docs/migration-v5.md)
+[English](README_en.md) · [39 个工具](docs/tool-reference.md) · [架构与设计](docs/design.md) · [从 4.x 升级](docs/migration-v5.md)
 
-**为 AI 编码助手提供 JavaScript 逆向分析和动态调试能力的 MCP 服务。**
+**面向 AI Agent 的浏览器 JavaScript 逆向取证与动态调试 MCP 服务。**
 
-点击“保存”后，哪个函数发出了请求？你可以让 Claude Code、Codex 或 Cursor 在真实 Chrome 中追踪调用栈，定位到压缩脚本里的具体语句，再打断点检查当时的变量值。
+将 Chrome DevTools 能力重构为正交、低噪音、内置协议层反检测的逆向原语，让 Antigravity、Claude Code、Codex、Cursor 等客户端在真实浏览器中完成流量溯源、源码定位、断点调试与受控验证。
+
+## 设计理念（AI-Native）
+
+> **最高原则**：每一个工具、每一个参数、每一个返回字段，都必须能够解释它帮助 AI 作出了什么判断、避免了什么错误，或减少了哪一次不必要的调用。
+
+- **机制与策略分离**：工具只提供正交的观测与控制原语并声明硬边界，不替模型硬编码逆向工作流。
+- **渐进式取证**：数据读取统一遵循「列表筛选 → 有界详情 → 本地无损导出」，避免向模型上下文倾倒整包压缩脚本或大体积响应。
+- **反检测优先**：底层基于 `@zhizhuodemao/patchright`（协议层隐身，可选 `--cloak` 指纹内核）；Network / WebSocket / Debugger 域均按需惰性激活，页面加载阶段不提前暴露调试信号。
+- **诚实证据与状态契约**：明确区分“不存在”“未采集”“查询失败”与“已截断”；文本与 `structuredContent` 同源渲染；目标失效、参数冲突和副作用不确定性显式暴露，不静默降级。
+
+## 能力全景
+
+全部 [39 个工具](docs/tool-reference.md) 按四个正交能力域组织：
+
+| 能力域             | 覆盖能力                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------- |
+| **网络与协议取证** | HTTP 请求多维筛选与详情、Set-Cookie 变更溯源、Initiator 调用栈、WebSocket 连接与帧模式分析  |
+| **源码定位与导出** | 跨外链 / 内联 / `eval` 脚本搜索、精确偏移与行段读取、原文/格式化无损导出                    |
+| **动态调试与执行** | 代码 / XHR / DOM / 事件 / 异常五类断点、单步控制、暂停态作用域与隔离/主世界求值             |
+| **环境与受控交互** | 多页与跨站 iframe 切换、真实输入与点击、预加载脚本注入、URL 屏蔽、设备仿真、Cookie/站点清理 |
 
 ## 快速开始
 
-需要 [Node.js](https://nodejs.org/) **22.12.0 或更高版本**和 [Google Chrome](https://www.google.com/chrome/) 稳定版。按客户端选择一种接入方式。
+环境要求：[Node.js](https://nodejs.org/) **>= 22.12.0**、[Google Chrome](https://www.google.com/chrome/) 稳定版。
 
-| 客户端      | 在终端运行                                           |
-| ----------- | ---------------------------------------------------- |
-| Claude Code | `claude mcp add js-reverse -- npx -y js-reverse-mcp` |
-| Codex       | `codex mcp add js-reverse -- npx -y js-reverse-mcp`  |
+```bash
+# Antigravity CLI
+agy mcp add js-reverse -- npx -y js-reverse-mcp
+
+# Claude Code
+claude mcp add js-reverse -- npx -y js-reverse-mcp
+
+# Codex
+codex mcp add js-reverse -- npx -y js-reverse-mcp
+```
 
 <details>
-<summary>Cursor、VS Code 和其他客户端</summary>
+<summary>通用 JSON 配置（Antigravity App / IDE、Cursor、VS Code）</summary>
 
-Cursor 等使用 `mcpServers` 的客户端可合并以下配置。
+将以下条目合并到客户端的 `mcpServers` 配置中：
 
 ```json
 {
@@ -31,7 +57,7 @@ Cursor 等使用 `mcpServers` 的客户端可合并以下配置。
 }
 ```
 
-VS Code 用户也可以在终端运行以下命令。
+VS Code 也可直接执行：
 
 ```bash
 code --add-mcp '{"name":"js-reverse","command":"npx","args":["-y","js-reverse-mcp"]}'
@@ -39,35 +65,12 @@ code --add-mcp '{"name":"js-reverse","command":"npx","args":["-y","js-reverse-mc
 
 </details>
 
-重启客户端，确认 `js-reverse` 已连接。把下面的地址换成你有权调试的页面，发给 AI。
+## 运行模式与安全边界
 
-> 用 js-reverse 打开 `http://localhost:3000`，列出页面加载的 JavaScript。找出负责渲染首页的脚本，给出文件名、行号和判断依据。只读检查，不要修改页面。
+- **浏览器实例**：默认启动独立持久化配置的系统 Chrome；临时会话可追加 `--isolated`；复用已有浏览器见 [连接现有 Chrome](docs/cdp-endpoint.md)。
+- **权限与隔离**：仅调试已获授权的页面。文件读写默认不限制目录，生产使用建议追加 `--allowedRoots /path/to/workspace`（启用后同时禁止直接访问 `file:` 页面）。
 
-## 输入 5，为什么得到 `tok-30`？
-
-[仓库的 Chrome 测试](tests/e2e/mcp-e2e.e2e.ts) 把 `computeToken` 放在只有一行的 `bundle.js` 里。只知道行号，很难在压缩代码中找到具体的计算步骤。
-
-| 要弄清的问题           | AI 可以怎样验证                                                                                                                                                                                            |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 计算发生在哪里？       | 用 [`search_in_sources`](docs/tool-reference.md#search_in_sources) 搜索 `computeToken`，把命中的脚本 ID 和偏移量交给 [`get_script_source`](docs/tool-reference.md#get_script_source)，读出函数附近的代码。 |
-| 乘法之前的值是多少？   | 用 [`set_breakpoint`](docs/tool-reference.md#set_breakpoint) 在 `const step2=step1*2;` 处暂停。调用 `computeToken(5)` 后，[`get_paused_info`](docs/tool-reference.md#get_paused_info) 显示 `step1 = 15`。  |
-| 最终结果与推断一致吗？ | 用 [`step`](docs/tool-reference.md#step) 执行乘法，再恢复运行。测试读到返回值 `tok-30`。                                                                                                                   |
-
-因此，函数实际计算的是 `(5 + 10) × 2`，最后再加上前缀 `tok-`。
-
-## 还可以查什么？
-
-- **请求从哪里发出？** 从[网络请求](docs/tool-reference.md#list_network_requests)取得 `reqid`，查看[发起调用栈](docs/tool-reference.md#get_request_initiator)。采集开始前的调用栈无法补录。
-- **某次操作触发了哪些消息？** 先[开始采集 WebSocket 连接](docs/tool-reference.md#list_websocket_connections)，再复现操作，按连接查看[收发帧](docs/tool-reference.md#get_websocket_messages)。
-- **怎样保留完整证据？** 将[脚本源码](docs/tool-reference.md#save_script_source)或[请求与响应](docs/tool-reference.md#save_network_request)保存到本地，便于复查被截断的预览。
-
-## 浏览器与文件权限
-
-默认启动系统 Chrome，使用独立的持久化配置目录。需要临时会话时在启动参数中追加 `--isolated`。要使用已打开的浏览器，参见[连接现有 Chrome](docs/cdp-endpoint.md)。
-
-**只调试已获授权的页面。** 客户端可以读取并修改浏览器数据。文件工具默认不限制本地路径，建议追加 `--allowedRoots /path/to/workspace`，将读写限制在指定的已有目录。启用后不能直接打开 `file:` 页面。
-
-[调试状态与结果解读](docs/design.md) · [全部启动参数](docs/tool-reference.md#cli-configuration) · [Patchright](docs/anti-detection-work.md) · [CloakBrowser](docs/cloak.md) · [模型 API 配置](docs/model-api-setup.md) · [本地开发与测试](CONTRIBUTING.md)
+**延伸文档**：[架构与运行契约](docs/design.md) · [CLI 启动参数](docs/tool-reference.md#cli-configuration) · [Patchright 反检测说明](docs/anti-detection-work.md) · [CloakBrowser 指纹方案](docs/cloak.md) · [模型 API 配置](docs/model-api-setup.md) · [本地开发与贡献](CONTRIBUTING.md)
 
 ## ☁️ 赞助 · Sponsored by IPWO
 
