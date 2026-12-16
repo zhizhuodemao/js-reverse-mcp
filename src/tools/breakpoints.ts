@@ -207,6 +207,9 @@ export const removeBreakpoint = defineTool({
             'action=remove_all does not accept breakpointId, url, eventName, or targetName.',
           );
         }
+        if (typeof debugger_.pruneStaleDOMBreakpoints === 'function') {
+          await debugger_.pruneStaleDOMBreakpoints();
+        }
         const codeCount = debugger_.getBreakpoints().length;
         const xhrCount = debugger_.getXHRBreakpoints().length;
         const eventCount = debugger_.getEventListenerBreakpoints().length;
@@ -298,6 +301,10 @@ export const listBreakpoints = defineTool({
     const debugger_ = context.debuggerContext;
 
     requireDebuggerEnabled(debugger_);
+
+    if (typeof debugger_.pruneStaleDOMBreakpoints === 'function') {
+      await debugger_.pruneStaleDOMBreakpoints();
+    }
 
     const breakpoints = debugger_.getBreakpoints();
     const xhrBreakpoints = debugger_.getXHRBreakpoints();
@@ -928,6 +935,7 @@ export const breakOnEvent = defineTool({
 function buildDomFrameScope(
   mainFrame: Frame,
   selectedFrame: Frame,
+  isOwnCdpTarget: boolean,
 ): DomFrameScope | undefined {
   if (selectedFrame === mainFrame) {
     return undefined;
@@ -951,6 +959,7 @@ function buildDomFrameScope(
     url: selectedFrame.url(),
     name: selectedFrame.name(),
     childPath,
+    isOwnCdpTarget,
     frameRef: selectedFrame,
   };
 }
@@ -1004,7 +1013,12 @@ export const breakOnDom = defineTool({
     const {selector, type, index} = request.params;
     const page = context.getSelectedPage();
     const frame = context.getSelectedFrame();
-    const frameScope = buildDomFrameScope(page.mainFrame(), frame);
+    const isOwnCdpTarget = context.isSelectedFrameOwnCdpTarget?.() ?? false;
+    const frameScope = buildDomFrameScope(
+      page.mainFrame(),
+      frame,
+      isOwnCdpTarget,
+    );
     try {
       const {breakpoint, matchedCount} = await debugger_.setDOMBreakpoint(
         selector,

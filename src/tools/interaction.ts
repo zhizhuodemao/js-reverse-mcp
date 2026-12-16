@@ -55,6 +55,45 @@ function throwIfAbortedBeforeAction(
   );
 }
 
+async function verifyFocus(
+  element: ElementHandle<Node>,
+  index: number,
+  mode: 'press' | 'fill' | 'append',
+): Promise<void> {
+  const focused = await element.evaluate((node, action) => {
+    // A contenteditable descendant shares its editing host's focus. Keep the
+    // original handle for selection and input, including for shadow trees.
+    if (action !== 'press' && node instanceof HTMLElement) {
+      let host = node;
+      while (host.isContentEditable && host.parentElement?.isContentEditable) {
+        host = host.parentElement;
+      }
+      if (action === 'fill') host.focus();
+      node = host;
+    }
+    const root = node.getRootNode();
+    return (
+      (root instanceof Document || root instanceof ShadowRoot) &&
+      root.activeElement === node
+    );
+  }, mode);
+  if (focused) return;
+  if (mode === 'press') {
+    throw new ToolError(
+      'PRECONDITION_FAILED',
+      `Matched element at index ${index} cannot receive keyboard focus.`,
+    );
+  }
+  throw new ToolError(
+    'CONFLICT',
+    `Matched element at index ${index} did not retain focus.` +
+      (mode === 'append'
+        ? ' Typing stopped. The field may contain a partial value.'
+        : ''),
+    {retryable: false},
+  );
+}
+
 async function withVerifiedVisibleElement(
   frame: Frame,
   selector: string,
@@ -226,7 +265,7 @@ export const clickElement = defineTool({
 export const fillElement = defineTool({
   name: 'fill_element',
   description:
-    'Focuses one visible editable element in the selected frame and inputs text via real CDP events (isTrusted=true). Replaces existing value by default (clear=true); clear=false appends keystrokes without clearing and requires a non-empty value. Fails with CONFLICT on multiple matches unless index is set, or PRECONDITION_FAILED if not visible or not editable.',
+    'Focuses one visible editable element in the selected frame and inputs text via real CDP events (isTrusted=true). Replaces existing value by default (clear=true); clear=false appends keystrokes without clearing and requires a non-empty value. A focus change or value mismatch can return CONFLICT after partial input. Fails with CONFLICT on multiple matches unless index is set, or PRECONDITION_FAILED if not visible or not editable.',
   annotations: {
     title: 'Fill Element',
     category: ToolCategory.NAVIGATION,
@@ -300,11 +339,24 @@ export const fillElement = defineTool({
             `Matched element at index ${explicitIndex ?? 0} is not editable.`,
           );
         }
+        const readValue = () =>
+          element.evaluate(node => {
+            if (
+              node instanceof HTMLInputElement ||
+              node instanceof HTMLTextAreaElement
+            )
+              return node.value;
+            if (node instanceof HTMLElement && node.isContentEditable)
+              return node.innerText;
+            return null;
+          });
+        const before = clear ? '' : await readValue();
+        throwIfAbortedBeforeAction(request.signal, 'fill');
+        await verifyFocus(element, explicitIndex ?? 0, 'fill');
         throwIfAbortedBeforeAction(request.signal, 'fill');
         if (clear) {
           await element.fill(value, {timeout});
         } else {
-          await element.focus();
           // Collapse any existing text selection to the end so append mode
           // inserts after existing content rather than overwriting selected text.
           const collapsed = await element.evaluate(node => {
@@ -341,8 +393,29 @@ export const fillElement = defineTool({
           if (!collapsed) {
             await element.press('ArrowRight', {timeout});
           }
-          throwIfAbortedBeforeAction(request.signal, 'fill');
-          await element.type(value, {timeout});
+          const keyboard = context.getSelectedPage().keyboard;
+          const start = Date.now();
+          for (const char of value) {
+            await verifyFocus(element, explicitIndex ?? 0, 'append');
+            request.signal?.throwIfAborted();
+            if (timeout && Date.now() - start >= timeout) {
+              throw new ToolError(
+                'TIMEOUT',
+                'Typing timed out. The field may contain a partial value.',
+                {retryable: false},
+              );
+            }
+            await keyboard.type(char);
+          }
+        }
+        const expected = (before ?? '') + value;
+        const after = await readValue();
+        if (after !== null && after !== expected.replace(/\r\n?/g, '\n')) {
+          throw new ToolError(
+            'CONFLICT',
+            'The field did not retain the requested value. Inspect the page before retrying.',
+            {retryable: false},
+          );
         }
       },
     );
@@ -433,18 +506,7 @@ export const pressKey = defineTool({
             );
           }
           await element.focus();
-          const focused = await element.evaluate(node => {
-            const active = document.activeElement;
-            return (
-              active === node || (active !== null && node.contains(active))
-            );
-          });
-          if (!focused) {
-            throw new ToolError(
-              'PRECONDITION_FAILED',
-              `Matched element at index ${explicitIndex ?? 0} cannot receive keyboard focus.`,
-            );
-          }
+          await verifyFocus(element, explicitIndex ?? 0, 'press');
           throwIfAbortedBeforeAction(request.signal, 'key press');
           await element.press(key, {timeout});
         },

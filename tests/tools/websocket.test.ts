@@ -7,7 +7,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {analyzeWebSocketFramesV2} from '../../src/domains/websocket/analyzeTraffic.js';
+import {
+  analyzeWebSocketFramesV2,
+  getHead4B,
+} from '../../src/domains/websocket/analyzeTraffic.js';
 import {ToolError} from '../../src/ToolError.js';
 import {getWebSocketMessages} from '../../src/tools/websocket.js';
 
@@ -193,4 +196,27 @@ test('WebSocket group IDs stay stable by first-seen order when later frames chan
   assert.equal(second.groups[1].id, 'A');
   assert.deepEqual(second.groupToIndices.get('A'), [0, 1]);
   assert.deepEqual(second.groupToIndices.get('B'), [2, 3, 4]);
+});
+
+test('WebSocket getHead4B uses first 4 UTF-8 bytes for multibyte text frames', () => {
+  assert.equal(getHead4B('中文ab', 1), 'e4b8ade6');
+  assert.equal(getHead4B('中文cd', 1), 'e4b8ade6');
+  const mk = (index: number, payloadData: string) => ({
+    requestId: 'ws-1',
+    index,
+    timestamp: index * 10,
+    direction: 'sent' as const,
+    opcode: 1,
+    payloadData,
+    payloadBytes: Buffer.byteLength(payloadData, 'utf8'),
+  });
+  const summary = analyzeWebSocketFramesV2(
+    [mk(0, '中文ab'), mk(1, '中文cd')],
+    1,
+    'wss://example.test/ws',
+  );
+  assert.equal(summary.groups.length, 1);
+  assert.equal(summary.groups[0].id, 'A');
+  assert.equal(summary.groups[0].head4B, 'e4b8ade6');
+  assert.equal(summary.groups[0].count, 2);
 });

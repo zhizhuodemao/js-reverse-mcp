@@ -47,6 +47,8 @@ export interface DomFrameScope {
   url: string;
   name: string;
   childPath: number[];
+  /** True only when the debugger session is an independent OOPIF target. */
+  isOwnCdpTarget: boolean;
   frameRef?: unknown;
 }
 
@@ -158,7 +160,7 @@ export interface EvaluateResult {
  */
 export class DebuggerContext {
   #client: CDPSession | null = null;
-  #scripts = new Map<string, ScriptInfo>(); // scriptId -> info
+  #scripts = new Map<string, ScriptInfo & {frameId?: string}>(); // scriptId -> info
   #urlToScripts = new Map<string, string[]>(); // url -> scriptId[]
   #breakpoints = new Map<string, BreakpointInfo>(); // breakpointId -> info
   #xhrBreakpoints = new Set<string>(); // tracked XHR breakpoint URL patterns
@@ -186,6 +188,8 @@ export class DebuggerContext {
     this.#scripts.clear();
     this.#urlToScripts.clear();
 
+    addCdpEventListener(client, 'Page.frameNavigated', this.#onFrameNavigated);
+    addCdpEventListener(client, 'Page.frameDetached', this.#onFrameDetached);
     // Listen for script parsed events
     addCdpEventListener(client, 'Debugger.scriptParsed', this.#onScriptParsed);
 
@@ -196,6 +200,7 @@ export class DebuggerContext {
     try {
       // Enable after listeners are attached because Chrome emits the existing
       // scripts as part of Debugger.enable.
+      await client.send('Page.enable');
       await client.send('Debugger.enable');
       this.#enabled = true;
 
@@ -213,6 +218,16 @@ export class DebuggerContext {
         client,
         'Debugger.scriptParsed',
         this.#onScriptParsed,
+      );
+      removeCdpEventListener(
+        client,
+        'Page.frameNavigated',
+        this.#onFrameNavigated,
+      );
+      removeCdpEventListener(
+        client,
+        'Page.frameDetached',
+        this.#onFrameDetached,
       );
       removeCdpEventListener(client, 'Debugger.paused', this.#onPaused);
       removeCdpEventListener(client, 'Debugger.resumed', this.#onResumed);
@@ -245,6 +260,16 @@ export class DebuggerContext {
         client,
         'Debugger.scriptParsed',
         this.#onScriptParsed,
+      );
+      removeCdpEventListener(
+        client,
+        'Page.frameNavigated',
+        this.#onFrameNavigated,
+      );
+      removeCdpEventListener(
+        client,
+        'Page.frameDetached',
+        this.#onFrameDetached,
       );
       removeCdpEventListener(client, 'Debugger.paused', this.#onPaused);
       removeCdpEventListener(client, 'Debugger.resumed', this.#onResumed);
@@ -296,7 +321,13 @@ export class DebuggerContext {
       sourceMapURL: event.sourceMapURL,
     };
 
-    this.#scripts.set(event.scriptId, scriptInfo);
+    const frameId = (
+      event.executionContextAuxData as {frameId?: string} | undefined
+    )?.frameId;
+    this.#scripts.set(
+      event.scriptId,
+      frameId ? {...scriptInfo, frameId} : scriptInfo,
+    );
 
     // Index by URL for quick lookup
     if (event.url) {
@@ -393,7 +424,11 @@ export class DebuggerContext {
     if (!this.#pausedState.isPaused) {
       throw new Error('Execution is not paused');
     }
+    const paused = this.#pausedState;
     await this.#client.send('Debugger.resume');
+    // The command may resolve before Debugger.resumed is delivered. Do not
+    // overwrite a newer pause that arrived while the command was pending.
+    if (this.#pausedState === paused) this.#onResumed();
   }
 
   /**
@@ -889,6 +924,18 @@ export class DebuggerContext {
     return {source: result.scriptSource, bytecode: result.bytecode, script};
   }
 
+  // Chrome can still serve source for a discarded execution context.
+  #requireLiveScript(scriptId: string): ScriptInfo {
+    const script = this.#scripts.get(scriptId);
+    if (!script) {
+      throw new ToolError(
+        'NOT_FOUND',
+        `Script ${scriptId} is not loaded in the selected debugger context.`,
+      );
+    }
+    return script;
+  }
+
   /**
    * Get the source code of a script.
    */
@@ -899,7 +946,7 @@ export class DebuggerContext {
       throw new Error('Debugger not enabled');
     }
 
-    const script = this.#scripts.get(scriptId);
+    const script = this.#requireLiveScript(scriptId);
 
     try {
       const result = await this.#client.send('Debugger.getScriptSource', {
@@ -911,7 +958,7 @@ export class DebuggerContext {
         bytecode: result.bytecode,
       };
     } catch (error) {
-      if (script?.url.startsWith('data:')) {
+      if (script.url.startsWith('data:')) {
         const parts = script.url.split(',');
         if (parts.length > 1) {
           const isBase64 = parts[0].endsWith(';base64');
@@ -984,21 +1031,88 @@ export class DebuggerContext {
     return {query, matches};
   }
 
-  /**
-   * Clear cached scripts without disabling the debugger.
-   * Use during same-page navigation where the CDP session stays
-   * the same but old script IDs become invalid.
-   */
-  clearScripts(): void {
-    this.#scripts.clear();
-    this.#urlToScripts.clear();
-    // DOM nodes belong to the previous document and cannot survive navigation.
-    this.#domBreakpoints.clear();
-    // ScriptId-bound breakpoints (Debugger.setBreakpoint) cannot survive
-    // navigation because Chrome assigns fresh scriptIds on reload.
+  #onFrameDetached = ({frameId}: Protocol.Page.FrameDetachedEvent): void => {
+    this.#forgetScripts(frameId);
+  };
+
+  #onFrameNavigated = ({frame}: Protocol.Page.FrameNavigatedEvent): void => {
+    // Unlike Playwright framenavigated, this event excludes same-document
+    // history changes. It precedes scriptParsed, including pauses during load.
+    if (!frame.parentId) {
+      this.#forgetScripts();
+      this.#domBreakpoints.clear();
+    } else {
+      this.#forgetScripts(frame.id);
+      // Chrome resets DOMDebugger even for surviving nodes in other frames.
+      void this.pruneStaleDOMBreakpoints(true);
+    }
+  };
+
+  #forgetScripts(frameId?: string): void {
+    if (!frameId) {
+      this.#scripts.clear();
+      this.#urlToScripts.clear();
+    } else {
+      for (const [id, script] of this.#scripts) {
+        if (script.frameId !== frameId) continue;
+        this.#scripts.delete(id);
+        const ids = this.#urlToScripts.get(script.url);
+        if (!ids) continue;
+        const live = ids.filter(other => other !== id);
+        if (live.length) this.#urlToScripts.set(script.url, live);
+        else this.#urlToScripts.delete(script.url);
+      }
+    }
     for (const [id, bp] of this.#breakpoints) {
-      if (bp.restorable === false || !bp.url) {
+      if (
+        (bp.restorable === false || !bp.url) &&
+        (!bp.scriptId || !this.#scripts.has(bp.scriptId))
+      ) {
         this.#breakpoints.delete(id);
+      }
+    }
+  }
+
+  /**
+   * Verifies every tracked DOM breakpoint against Chrome's live DOM backend
+   * nodes and prunes entries whose document reloaded or whose node was
+   * detached. Live nodes (e.g. after SPA pushState or failed nav) are kept.
+   */
+  async pruneStaleDOMBreakpoints(rearm = false): Promise<void> {
+    const client = this.#client;
+    if (!client || this.#domBreakpoints.size === 0) {
+      return;
+    }
+    const entries = [...this.#domBreakpoints];
+    try {
+      await client.send('DOM.enable');
+      await client.send('DOM.getDocument', {depth: 0});
+    } catch {
+      return;
+    }
+    for (const [id, entry] of entries) {
+      try {
+        const pushed = (await client.send(
+          'DOM.pushNodesByBackendIdsToFrontend',
+          {backendNodeIds: [entry.backendNodeId]},
+        )) as {nodeIds?: number[]};
+        const nodeId = pushed?.nodeIds?.[0] ?? 0;
+        if (this.#client !== client || this.#domBreakpoints.get(id) !== entry)
+          continue;
+        if (rearm && nodeId > 0) {
+          await client.send('DOMDebugger.setDOMBreakpoint', {
+            nodeId,
+            type: entry.type,
+          });
+        }
+        if (nodeId <= 0) {
+          this.#domBreakpoints.delete(id);
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (/No node|Could not find node|Could not resolve/i.test(msg)) {
+          this.#domBreakpoints.delete(id);
+        }
       }
     }
   }
@@ -1227,7 +1341,10 @@ export class DebuggerContext {
     const doc = (await this.#client.send('DOM.getDocument', {
       depth: 0,
     })) as {root: {nodeId: number}};
-    if (!frameScope) {
+    if (!frameScope || frameScope.isOwnCdpTarget) {
+      // Main frame OR independent OOPIF target: the session's root document IS
+      // the selected frame's own document — even if it embeds nested iframes or
+      // shares the exact same URL as its parent page.
       return doc.root.nodeId;
     }
 
@@ -1239,16 +1356,8 @@ export class DebuggerContext {
       frameTree: FrameTreeNode;
     };
     const rootTree = treeResp.frameTree;
-
-    // If this CDP session is already an OOPIF target, its root frame IS the
-    // selected iframe's own document — even when the OOPIF embeds nested child
-    // iframes of its own.
-    if (
-      rootTree.frame.url === frameScope.url &&
-      (rootTree.frame.name ?? '') === frameScope.name
-    ) {
-      return doc.root.nodeId;
-    }
+    // CDP reports the fragment separately in urlFragment.
+    const documentUrl = frameScope.url.split('#', 1)[0];
 
     let targetNode: FrameTreeNode | undefined = rootTree;
     for (const childIdx of frameScope.childPath) {
@@ -1257,7 +1366,7 @@ export class DebuggerContext {
     if (
       !targetNode ||
       targetNode === rootTree ||
-      (frameScope.url && targetNode.frame.url !== frameScope.url)
+      (documentUrl && targetNode.frame.url !== documentUrl)
     ) {
       // Fallback: breadth-first search by exact (url, name) if frame order shifted.
       const queue: FrameTreeNode[] = [...(rootTree.childFrames ?? [])];
@@ -1265,7 +1374,7 @@ export class DebuggerContext {
       while (queue.length > 0) {
         const candidate = queue.shift()!;
         if (
-          candidate.frame.url === frameScope.url &&
+          candidate.frame.url === documentUrl &&
           (candidate.frame.name ?? '') === frameScope.name
         ) {
           targetNode = candidate;
@@ -1499,6 +1608,7 @@ export class DebuggerContext {
       throw new Error('Debugger not enabled');
     }
 
+    const script = this.#requireLiveScript(scriptId);
     const params: Protocol.Debugger.SetBreakpointRequest = {
       location: {
         scriptId,
@@ -1512,11 +1622,10 @@ export class DebuggerContext {
 
     const result = await this.#client.send('Debugger.setBreakpoint', params);
     const actual = result.actualLocation;
-    const script = this.#scripts.get(scriptId);
 
     const breakpointInfo: BreakpointInfo = {
       breakpointId: result.breakpointId,
-      url: script?.url || '',
+      url: script.url,
       scriptId,
       lineNumber: actual.lineNumber,
       columnNumber: actual.columnNumber ?? 0,

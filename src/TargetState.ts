@@ -32,6 +32,7 @@ interface AttachedDebuggerTarget {
   page: Page;
   frame: Frame | undefined;
   session: CDPSession;
+  isOwnFrameSession: boolean;
 }
 
 export type FrameSelection =
@@ -48,11 +49,6 @@ function pageContainsFrame(page: Page, frame: Frame): boolean {
     return true;
   }
   return page.frames().includes(frame);
-}
-
-function stripUrlHash(url: string): string {
-  const idx = url.indexOf('#');
-  return idx >= 0 ? url.slice(0, idx) : url;
 }
 
 /**
@@ -72,7 +68,7 @@ export class TargetState {
   #selectedPage?: Page;
   #frameSelection: FrameSelection = {kind: 'main'};
   #attachedDebugger?: AttachedDebuggerTarget;
-  #childFrameDocUrls = new WeakMap<Frame, string>();
+  #checkFrameSession = false;
   #managedNavigationDepth = 0;
   #debuggerNeedsResync = false;
 
@@ -106,6 +102,9 @@ export class TargetState {
   }
 
   #onFrameDetached = (frame: Frame): void => {
+    // Unconditionally drop DOM breakpoints scoped to any detached child frame,
+    // even if the user had already switched back to the main frame.
+    this.#debuggerContext.clearDOMBreakpointsForFrame(frame);
     if (
       this.#frameSelection.kind === 'child' &&
       this.#frameSelection.frame === frame
@@ -158,29 +157,10 @@ export class TargetState {
       return;
     }
 
-    // Child frame navigation (same-origin iframe or OOPIF transitioning
-    // cross-origin <-> same-origin).
-    const nextDocUrl = stripUrlHash(frame.url());
-    const prevDocUrl = this.#childFrameDocUrls.get(frame);
-    this.#childFrameDocUrls.set(frame, nextDocUrl);
-
-    if (this.#managedNavigationDepth > 0) {
-      return;
-    }
-    if (prevDocUrl !== undefined && nextDocUrl !== prevDocUrl) {
-      this.#debuggerContext.clearDOMBreakpointsForFrame(frame);
-      this.#sessionProvider.invalidate(frame);
-      if (
-        this.#frameSelection.kind === 'child' &&
-        this.#frameSelection.frame === frame
-      ) {
-        if (this.#debuggerContext.isEnabled()) {
-          this.#debuggerNeedsResync = true;
-        }
-        if (this.#attachedDebugger?.frame === frame) {
-          this.#attachedDebugger = undefined;
-        }
-      }
+    // A child can enter or leave an independent renderer. Re-resolve its
+    // session lazily, preserving the debugger when the session is unchanged.
+    if (this.#attachedDebugger?.frame === frame) {
+      this.#checkFrameSession = true;
     }
   };
 
@@ -196,13 +176,6 @@ export class TargetState {
   };
 
   #bindPage(page: Page): void {
-    if (typeof page.frames === 'function') {
-      for (const f of page.frames()) {
-        if (f !== page.mainFrame()) {
-          this.#childFrameDocUrls.set(f, stripUrlHash(f.url()));
-        }
-      }
-    }
     page.on('framedetached', this.#onFrameDetached);
     page.on('framenavigated', this.#onFrameNavigated);
     page.on('domcontentloaded', this.#onDomContentLoaded);
@@ -346,7 +319,10 @@ export class TargetState {
     await page.close({runBeforeUnload: false});
   }
 
-  async resolveTargetSession(page: Page, frame?: Frame): Promise<CDPSession> {
+  async #resolveTargetSessionWithKind(
+    page: Page,
+    frame?: Frame,
+  ): Promise<{session: CDPSession; isOwnFrameSession: boolean}> {
     if (frame && frame !== page.mainFrame()) {
       if (isFrameDetached(frame)) {
         throw new ToolError(
@@ -356,7 +332,8 @@ export class TargetState {
         );
       }
       try {
-        return await this.#sessionProvider.getSession(frame);
+        const session = await this.#sessionProvider.getSession(frame);
+        return {session, isOwnFrameSession: true};
       } catch (frameError) {
         this.#sessionProvider.invalidate(frame);
         if (isFrameDetached(frame)) {
@@ -364,10 +341,21 @@ export class TargetState {
         }
         // Same-origin iframes share the page's renderer process and CDP
         // session; only OOPIFs have an independent CDP target.
-        return await this.#sessionProvider.getSession(page);
+        const session = await this.#sessionProvider.getSession(page);
+        return {session, isOwnFrameSession: false};
       }
     }
-    return await this.#sessionProvider.getSession(page);
+    const session = await this.#sessionProvider.getSession(page);
+    return {session, isOwnFrameSession: false};
+  }
+
+  async resolveTargetSession(page: Page, frame?: Frame): Promise<CDPSession> {
+    const {session} = await this.#resolveTargetSessionWithKind(page, frame);
+    return session;
+  }
+
+  isSelectedFrameOwnCdpTarget(): boolean {
+    return this.#attachedDebugger?.isOwnFrameSession === true;
   }
 
   /**
@@ -384,16 +372,22 @@ export class TargetState {
     frame: Frame | undefined,
     options: {forceReinit?: boolean} = {},
   ): Promise<void> {
-    let client = await this.resolveTargetSession(page, frame);
+    this.#checkFrameSession = false;
+    let resolved = await this.#resolveTargetSessionWithKind(page, frame);
 
     if (
       !options.forceReinit &&
       this.#debuggerContext.isEnabled() &&
-      this.#attachedDebugger?.session === client
+      this.#attachedDebugger?.session === resolved.session
     ) {
       // Underlying CDP session is unchanged (e.g., same-origin iframe <->
       // main frame). Update logical target without sending Debugger.disable.
-      this.#attachedDebugger = {page, frame, session: client};
+      this.#attachedDebugger = {
+        page,
+        frame,
+        session: resolved.session,
+        isOwnFrameSession: resolved.isOwnFrameSession,
+      };
       return;
     }
 
@@ -405,16 +399,19 @@ export class TargetState {
 
     try {
       try {
-        await this.#debuggerContext.enable(client);
+        await this.#debuggerContext.enable(resolved.session);
       } catch (enableError) {
         if (frame && !isFrameDetached(frame)) {
           // A cached OOPIF session can close when the child frame navigates to
           // a same-origin URL; evict the stale frame session and re-resolve.
           this.#sessionProvider.invalidate(frame);
-          const fallbackClient = await this.resolveTargetSession(page, frame);
-          if (fallbackClient !== client) {
-            client = fallbackClient;
-            await this.#debuggerContext.enable(client);
+          const fallback = await this.#resolveTargetSessionWithKind(
+            page,
+            frame,
+          );
+          if (fallback.session !== resolved.session) {
+            resolved = fallback;
+            await this.#debuggerContext.enable(resolved.session);
           } else {
             throw enableError;
           }
@@ -428,7 +425,12 @@ export class TargetState {
       await this.#debuggerContext.restoreXHRBreakpoints();
       await this.#debuggerContext.restoreEventListenerBreakpoints();
       await this.#debuggerContext.restorePauseOnExceptions();
-      this.#attachedDebugger = {page, frame, session: client};
+      this.#attachedDebugger = {
+        page,
+        frame,
+        session: resolved.session,
+        isOwnFrameSession: resolved.isOwnFrameSession,
+      };
       this.#debuggerNeedsResync = false;
     } catch (error) {
       this.#attachedDebugger = undefined;
@@ -460,6 +462,7 @@ export class TargetState {
     if (
       this.#debuggerContext.isEnabled() &&
       this.#attachedDebugger &&
+      !this.#checkFrameSession &&
       this.#attachedDebugger.page === page &&
       this.#attachedDebugger.frame === childFrame
     ) {
@@ -543,12 +546,6 @@ export class TargetState {
     this.#frameSelection = desiredFrame
       ? {kind: 'child', frame: desiredFrame}
       : {kind: 'main'};
-    if (desiredFrame) {
-      this.#childFrameDocUrls.set(
-        desiredFrame,
-        stripUrlHash(desiredFrame.url()),
-      );
-    }
   }
 
   async resetSelectedFrame(): Promise<void> {
@@ -562,7 +559,7 @@ export class TargetState {
   /**
    * Runs a managed top-level navigation (`navigate_page`), suppressing
    * unmanaged-navigation resync flags while resetting any selected child frame
-   * back to the main frame and clearing stale scripts beforehand.
+   * back to the main frame. Script eviction follows CDP document commits.
    */
   async runManagedNavigation<T>(action: () => Promise<T>): Promise<T> {
     await this.prepareForNavigation();
@@ -598,7 +595,6 @@ export class TargetState {
       // session; same-origin iframes share the page session and avoid disable.
       await this.#attachDebuggerToTarget(page, undefined);
     }
-    this.#debuggerContext.clearScripts();
   }
 
   dispose(): void {

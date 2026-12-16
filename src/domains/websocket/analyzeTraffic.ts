@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {Buffer} from 'node:buffer';
+
 import type {WebSocketFrame} from '../../WebSocketCollector.js';
 
 export type SizeCategory = 'tiny' | 'small' | 'medium' | 'large' | 'xlarge';
@@ -62,12 +64,8 @@ export function getHead4B(payload: string, opcode: number): string {
     // CDP represents binary WebSocket payloads as base64.
     return base64ToHex(payload, 4);
   }
-  // Text - convert first 4 chars to hex
-  let hex = '';
-  for (let i = 0; i < Math.min(payload.length, 4); i++) {
-    hex += payload.charCodeAt(i).toString(16).padStart(2, '0');
-  }
-  return hex;
+  // Text - convert first 4 UTF-8 bytes to hex (not UTF-16 code units).
+  return Buffer.from(payload, 'utf8').subarray(0, 4).toString('hex');
 }
 
 /**

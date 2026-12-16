@@ -5,6 +5,7 @@
  */
 
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
 
 import {McpContext} from '../../src/McpContext.js';
@@ -15,6 +16,8 @@ import {
   selectPage,
   waitForNavigationOrPause,
 } from '../../src/tools/pages.js';
+
+const runManagedNavigation = <T>(action: () => Promise<T>) => action();
 
 function createDebuggerState() {
   let enabled = true;
@@ -39,55 +42,35 @@ test('waits for navigation when debugger does not pause', async () => {
   const result = await waitForNavigationOrPause(
     Promise.resolve(),
     state.debugger_,
-    async () => undefined,
   );
 
   assert.deepEqual(result, {status: 'completed', value: undefined});
 });
 
-test('returns paused only after the stopped navigation settles', async () => {
+test('a pause ends the passive load wait before DOMContentLoaded', async () => {
   const state = createDebuggerState();
-  const navigation = Promise.withResolvers<void>();
-  let stopCalls = 0;
-  let settled = false;
-
-  setTimeout(() => {
-    state.setPaused(true);
-  }, 0);
-
-  const resultPromise = waitForNavigationOrPause(
-    navigation.promise,
-    state.debugger_,
-    async () => {
-      stopCalls++;
-    },
-  );
-  void resultPromise.then(() => {
-    settled = true;
-  });
-
-  await new Promise(resolve => setTimeout(resolve, 75));
-  assert.equal(stopCalls, 1);
-  assert.equal(settled, false);
-  navigation.reject(new Error('navigation stopped'));
-  const result = await resultPromise;
-
+  const load = Promise.withResolvers<void>();
+  state.setPaused(true);
+  const result = await waitForNavigationOrPause(load.promise, state.debugger_);
   assert.deepEqual(result, {status: 'paused'});
+  // A later timeout must not surface as an unhandled rejection.
+  load.reject(new Error('page closed'));
 });
 
 test('navigate_page can return paused without auto-resuming', async () => {
   let resumeCalls = 0;
   let reloadCalls = 0;
-  let clearScriptsCalls = 0;
   let structured: Record<string, unknown> = {};
   const lines: string[] = [];
   const navigation = Promise.withResolvers<void>();
   const mainFrame = {};
   const page = {
-    reload: () => {
+    reload: async (options: {waitUntil: string}) => {
+      assert.equal(options.waitUntil, 'commit');
       reloadCalls++;
-      return navigation.promise;
+      return {};
     },
+    waitForLoadState: () => navigation.promise,
     url: () => 'https://example.test/',
     mainFrame: () => mainFrame,
   };
@@ -104,28 +87,24 @@ test('navigate_page can return paused without auto-resuming', async () => {
       createPagesSnapshot: async () => [page],
       getPages: () => [page],
       isPageSelected: () => true,
+      runManagedNavigation,
       getSelectedPage: () => page,
       getSelectedFrame: () => mainFrame,
       debuggerContext: {
         isEnabled: () => true,
         isPaused: () => true,
-        clearScripts: () => {
-          clearScriptsCalls++;
-        },
         resume: () => {
           resumeCalls++;
           return Promise.resolve();
         },
       },
-      stopPageLoading: async () => {
-        navigation.reject(new Error('navigation stopped'));
-      },
     } as never,
   );
 
   assert.equal(resumeCalls, 0);
+  navigation.resolve();
   assert.equal(reloadCalls, 1);
-  assert.equal(clearScriptsCalls, 1);
+
   assert.equal((structured.pages as unknown[]).length, 1);
   assert.equal(structured.navigationStatus, 'paused');
   assert.equal(structured.paused, true);
@@ -139,6 +118,7 @@ test('navigate_page propagates navigation failures into the error envelope', asy
       {params: {type: 'reload', timeout: 10}},
       {appendResponseLine: () => undefined} as never,
       {
+        runManagedNavigation,
         getSelectedPage: () => ({
           reload: async () => {
             throw navigationError;
@@ -164,6 +144,7 @@ test('navigate_page gives browser failures a stable CDP error code', async () =>
       {params: {type: 'reload', timeout: 10}},
       {appendResponseLine: () => undefined} as never,
       {
+        runManagedNavigation,
         getSelectedPage: () => ({
           reload: async () => {
             throw new Error('net::ERR_NAME_NOT_RESOLVED');
@@ -183,8 +164,7 @@ test('navigate_page gives browser failures a stable CDP error code', async () =>
   );
 });
 
-test('navigate_page rebuilds scripts and rejects a back-navigation no-op', async () => {
-  let clearScriptsCalls = 0;
+test('navigate_page rejects a back-navigation no-op without resetting the debugger', async () => {
   let reinitCalls = 0;
   const lines: string[] = [];
 
@@ -193,16 +173,16 @@ test('navigate_page rebuilds scripts and rejects a back-navigation no-op', async
       {params: {type: 'back', timeout: 10}},
       {appendResponseLine: (line: string) => lines.push(line)} as never,
       {
+        runManagedNavigation,
         getSelectedPage: () => ({
+          on: () => undefined,
+          off: () => undefined,
           goBack: async () => null,
           url: () => 'https://example.test/',
         }),
         debuggerContext: {
           isEnabled: () => true,
           isPaused: () => false,
-          clearScripts: () => {
-            clearScriptsCalls++;
-          },
         },
         reinitDebugger: async () => {
           reinitCalls++;
@@ -215,19 +195,21 @@ test('navigate_page rebuilds scripts and rejects a back-navigation no-op', async
     },
   );
 
-  assert.equal(clearScriptsCalls, 1);
-  assert.equal(reinitCalls, 1);
+  assert.equal(reinitCalls, 0);
   assert.doesNotMatch(lines.join('\n'), /Successfully navigated back/);
 });
 
-test('navigate_page accepts a null same-document history response', async () => {
-  let url = 'https://example.test/#new';
+test('navigate_page accepts a same-URL history traversal without resetting the debugger', async () => {
+  const url = 'https://example.test/#new';
+  const events = new EventEmitter();
   let reinitCalls = 0;
   let structured: Record<string, unknown> = {};
   const mainFrame = {};
   const page = {
+    on: events.on.bind(events),
+    off: events.off.bind(events),
     goBack: async () => {
-      url = 'https://example.test/#old';
+      events.emit('framenavigated', mainFrame);
       return null;
     },
     url: () => url,
@@ -245,6 +227,7 @@ test('navigate_page accepts a null same-document history response', async () => 
       createPagesSnapshot: async () => [page],
       getPages: () => [page],
       isPageSelected: () => true,
+      runManagedNavigation,
       getSelectedPage: () => page,
       getSelectedFrame: () => mainFrame,
       debuggerContext: {
@@ -260,19 +243,21 @@ test('navigate_page accepts a null same-document history response', async () => 
       },
     } as never,
   );
-  assert.equal(reinitCalls, 1);
+  assert.equal(reinitCalls, 0);
+  assert.equal(events.listenerCount('framenavigated'), 0);
   assert.equal((structured.pages as unknown[]).length, 1);
   assert.equal(structured.navigationStatus, 'completed');
   assert.equal(structured.paused, false);
 });
 
-test('navigate_page rebuilds the script cache after a failed navigation', async () => {
+test('navigate_page preserves the script cache after a failed navigation', async () => {
   let reinitCalls = 0;
   await assert.rejects(
     navigatePage.handler(
       {params: {type: 'reload', timeout: 10}},
       {appendResponseLine: () => undefined} as never,
       {
+        runManagedNavigation,
         getSelectedPage: () => ({
           reload: async () => {
             throw new Error('net::ERR_FAILED');
@@ -290,7 +275,7 @@ test('navigate_page rebuilds the script cache after a failed navigation', async 
       } as never,
     ),
   );
-  assert.equal(reinitCalls, 1);
+  assert.equal(reinitCalls, 0);
 });
 
 test('select_page waits for debugger reinitialization before returning', async () => {
@@ -313,6 +298,7 @@ test('select_page waits for debugger reinitialization before returning', async (
         createPagesSnapshot: async () => [page],
         getPages: () => [page],
         isPageSelected: () => true,
+        runManagedNavigation,
         getSelectedPage: () => page,
         getSelectedFrame: () => mainFrame,
         getPageByIdx: () => page,

@@ -359,11 +359,12 @@ export class WebSocketCollector {
       wsData.connection.closedAt = toEpochMs(event.timestamp);
     };
 
-    // Only split navigation buckets on genuine full-document loads
-    // (domcontentloaded), NEVER on framenavigated which fires on SPA
-    // history.pushState/replaceState while WebSockets stay open.
-    const onDomContentLoaded = (): void => {
-      this.#splitAfterNavigation(page);
+    // Page.frameNavigated marks document commits on the same CDP stream as
+    // socket creation. History API changes use navigatedWithinDocument.
+    const onFrameNavigated = ({
+      frame,
+    }: Protocol.Page.FrameNavigatedEvent): void => {
+      if (!frame.parentId) this.#splitAfterNavigation(page);
     };
 
     const cleanup = () => {
@@ -375,7 +376,7 @@ export class WebSocketCollector {
         onFrameReceived,
       );
       removeCdpEventListener(client, 'Network.webSocketClosed', onClosed);
-      page.off('domcontentloaded', onDomContentLoaded);
+      removeCdpEventListener(client, 'Page.frameNavigated', onFrameNavigated);
     };
 
     let listenersAttached = false;
@@ -389,9 +390,10 @@ export class WebSocketCollector {
         onFrameReceived,
       );
       addCdpEventListener(client, 'Network.webSocketClosed', onClosed);
-      page.on('domcontentloaded', onDomContentLoaded);
+      addCdpEventListener(client, 'Page.frameNavigated', onFrameNavigated);
       listenersAttached = true;
 
+      await client.send('Page.enable');
       await client.send('Network.enable');
       if (!this.#storage.has(page)) {
         cleanup();
@@ -412,40 +414,13 @@ export class WebSocketCollector {
       return;
     }
 
-    // Keep still-open connections in the current navigation bucket (e.g.,
-    // sockets opened before domcontentloaded or kept alive across SPA routes),
-    // and archive only closed connections into the previous bucket.
-    const current = navigations[0] ?? [];
-    const stillOpen: WebSocketDataWithId[] = [];
-    const archived: WebSocketDataWithId[] = [];
-    for (const ws of current) {
-      if (ws.connection.status === 'closed') {
-        archived.push(ws);
-      } else {
-        stillOpen.push(ws);
-      }
-    }
-
-    if (archived.length > 0) {
-      navigations[0] = archived;
-      navigations.unshift(stillOpen);
-      const removedNavigations = navigations.splice(this.#maxNavigationSaved);
-      for (const navigation of removedNavigations) {
-        for (const ws of navigation) {
-          this.#removeConnection(page, ws);
-        }
-      }
-    } else {
-      navigations[0] = stillOpen;
-    }
-
-    // Keep any still-open connections mapped so frames are never dropped.
-    const connectionMap = this.#connectionMap.get(page);
-    if (connectionMap) {
-      for (const [reqId, ws] of connectionMap) {
-        if (ws.connection.status === 'closed') {
-          connectionMap.delete(reqId);
-        }
+    // Keep archived sockets addressable until eviction so late close
+    // events still update their status.
+    navigations.unshift([]);
+    const removedNavigations = navigations.splice(this.#maxNavigationSaved);
+    for (const navigation of removedNavigations) {
+      for (const ws of navigation) {
+        this.#removeConnection(page, ws);
       }
     }
   }

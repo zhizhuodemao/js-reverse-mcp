@@ -86,6 +86,11 @@ function createSession(
           return {
             result: [{lineNumber: 0, lineContent: 'const inlineToken = true;'}],
           };
+        case 'Debugger.setBreakpoint':
+          return {
+            breakpointId: `script-${commands.length}`,
+            actualLocation: (params as {location: unknown}).location,
+          };
         case 'Debugger.setBreakpointByUrl':
           return {
             breakpointId: `breakpoint-${commands.length}`,
@@ -144,8 +149,10 @@ function createSession(
         hash: '',
       });
     },
-    emitScript(scriptId: string, url: string) {
+    emit: session.emit,
+    emitScript(scriptId: string, url: string, frameId?: string) {
       session.emit('Debugger.scriptParsed', {
+        executionContextAuxData: {frameId},
         scriptId,
         url,
         startLine: 0,
@@ -370,4 +377,56 @@ test('step send failure cleans up pause listeners without leaving dangling waite
     await context.disable();
     assert.equal(fake.handlers.get('Debugger.paused')?.size, 0);
   }
+});
+
+test('document commits retire only the replaced frame scripts and scriptId breakpoints', async () => {
+  const fake = createSession();
+  const context = new DebuggerContext();
+  await context.enable(fake.session);
+  const url = 'https://example.test/shared.js';
+  fake.emitScript('1', url, 'main');
+  fake.emitScript('2', url, 'child');
+  await context.setBreakpointByScriptId('1', 0);
+  await context.setBreakpointByScriptId('2', 0);
+  fake.emit('Page.navigatedWithinDocument', {frameId: 'child'});
+  assert.equal(context.getBreakpoints().length, 2);
+  fake.emit('Page.frameNavigated', {frame: {id: 'child', parentId: 'main'}});
+  assert.deepEqual(
+    context.getScriptsByUrl(url).map(s => s.scriptId),
+    ['1'],
+  );
+  assert.deepEqual(
+    context.getBreakpoints().map(bp => bp.scriptId),
+    ['1'],
+  );
+  await assert.rejects(context.getScriptSource('2'), {code: 'NOT_FOUND'});
+  await assert.rejects(context.setBreakpointByScriptId('2', 0), {
+    code: 'NOT_FOUND',
+  });
+  fake.emitScript('3', url, 'child');
+  fake.emit('Page.frameDetached', {frameId: 'child'});
+  assert.deepEqual(
+    context.getScripts().map(s => s.scriptId),
+    ['1'],
+  );
+  fake.emit('Page.frameNavigated', {frame: {id: 'main'}});
+  assert.deepEqual(context.getScripts(), []);
+  assert.deepEqual(context.getBreakpoints(), []);
+  await context.disable();
+  assert.equal(fake.handlers.get('Page.frameNavigated')?.size, 0);
+});
+
+test('resume acknowledges running before the event and preserves a newer pause', async () => {
+  const fake = createSession();
+  const context = new DebuggerContext();
+  await context.enable(fake.session);
+  fake.emitPaused();
+  await context.resume();
+  assert.equal(context.isPaused(), false);
+  fake.emitPaused();
+  const pending = context.resume();
+  fake.emit('Debugger.resumed', {});
+  fake.emitPaused();
+  await pending;
+  assert.equal(context.isPaused(), true);
 });

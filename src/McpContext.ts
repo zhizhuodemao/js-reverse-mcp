@@ -558,6 +558,10 @@ export class McpContext implements Context {
     return this.#targetState.getSelectedFrameIfLive();
   }
 
+  isSelectedFrameOwnCdpTarget(): boolean {
+    return this.#targetState.isSelectedFrameOwnCdpTarget();
+  }
+
   async selectFrame(frame: Frame): Promise<void> {
     try {
       await this.#targetState.selectFrame(frame);

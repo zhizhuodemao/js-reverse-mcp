@@ -93,6 +93,7 @@ function createFixture(
     contextHandlers,
     getSessionCalls: () => sessionCalls,
     page,
+    pageHandlers,
     session,
   };
 }
@@ -170,6 +171,36 @@ test('WebSocket persistent groupIds survive frame eviction', async () => {
   const groupB = summary.groups.find(g => g.id === 'B');
   assert.equal(groupA?.head4B, '41414141');
   assert.equal(groupB?.head4B, '42424242');
+});
+
+test('closed WebSocket connections expire after 3 subsequent navigations with no new sockets', async () => {
+  const {collector, page, pageHandlers, session} = createFixture({
+    maxFrames: 10,
+    maxBytes: 1000,
+  });
+  await collector.addPage(page);
+  createConnection(session);
+  session.emit('Network.webSocketClosed', {requestId: 'ws-1', timestamp: 2});
+
+  const commit = () =>
+    session.emit('Page.frameNavigated', {frame: {id: 'top'}});
+  session.emit('Page.navigatedWithinDocument', {frameId: 'top'});
+  session.emit('Page.frameNavigated', {frame: {id: 'child', parentId: 'top'}});
+  for (const listener of pageHandlers.get('domcontentloaded') ?? [])
+    listener(undefined);
+  assert.equal(collector.getData(page).length, 1);
+
+  assert.equal(collector.getData(page, true).length, 1);
+  commit();
+  assert.equal(collector.getData(page, true).length, 1);
+  commit();
+  assert.equal(collector.getData(page, true).length, 1);
+  commit();
+  assert.equal(
+    collector.getData(page, true).length,
+    0,
+    'closed connection must roll out after 3 subsequent navigations',
+  );
 });
 
 test('WebSocket byte budget uses decoded binary bytes and evicts globally', async () => {
@@ -309,4 +340,29 @@ test('disposing during WebSocket setup removes listeners after setup drains', as
 
   assert.equal(cdpHandlers.get('Network.webSocketCreated')?.size ?? 0, 0);
   assert.equal(collector.getData(page).length, 0);
+});
+
+test('sockets opened before DOMContentLoaded stay in the current document across replaceState and close', async () => {
+  const {collector, page, pageHandlers, session} = createFixture({
+    maxFrames: 10,
+    maxBytes: 1000,
+  });
+  await collector.addPage(page);
+  session.emit('Page.frameNavigated', {frame: {id: 'top'}});
+  createConnection(session);
+  emitFrame(session, 'before');
+  session.emit('Page.navigatedWithinDocument', {frameId: 'top'});
+  for (const listener of pageHandlers.get('framenavigated') ?? [])
+    listener(page.mainFrame());
+  for (const listener of pageHandlers.get('domcontentloaded') ?? [])
+    listener(undefined);
+  emitFrame(session, 'after');
+  assert.equal(collector.getData(page)[0].frames.length, 2);
+  session.emit('Page.frameNavigated', {frame: {id: 'top'}});
+  createConnection(session);
+  session.emit('Network.webSocketClosed', {requestId: 'ws-1', timestamp: 3});
+  for (const listener of pageHandlers.get('domcontentloaded') ?? [])
+    listener(undefined);
+  assert.equal(collector.getData(page)[0].connection.status, 'closed');
+  assert.equal(collector.getData(page, true).length, 2);
 });

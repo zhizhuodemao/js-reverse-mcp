@@ -187,6 +187,27 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
             `<!doctype html><html><body><span id="in-frame">hello-iframe</span></body></html>`,
           );
           return;
+        case '/twin':
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+          res.end(
+            `<!doctype html><html><body><div id="twin-root"></div><script>
+              if (window === window.top) {
+                const topEl = document.createElement('div');
+                topEl.id = 'topOnly';
+                topEl.textContent = 'top';
+                document.body.appendChild(topEl);
+                const ifr = document.createElement('iframe');
+                ifr.src = '/twin';
+                document.body.appendChild(ifr);
+              } else {
+                const kidEl = document.createElement('div');
+                kidEl.id = 'kidOnly';
+                kidEl.textContent = 'kid';
+                document.body.appendChild(kidEl);
+              }
+            </script></body></html>`,
+          );
+          return;
         case '/oopif-host': {
           const port = (server.address() as {port: number}).port;
           res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
@@ -1756,5 +1777,380 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       new Date(payloadFrames[0].timestamp).getUTCFullYear() >= 2025,
       `Expected real current-year WS timestamp, got ${new Date(payloadFrames[0].timestamp).toISOString()}`,
     );
+  });
+
+  await test('invariants R1-R6 & E1-E6: twin-URL iframe, child pushState/reload/detach, shadow/wrapper/redirect focus, hash/failed nav, WS window', async () => {
+    // R1: Same-URL unnamed same-origin iframe must scope break_on_dom to the
+    // iframe document, NOT the main page.
+    await callTool('navigate_page', {url: `${baseUrl}/twin`});
+    let twinChildIdx: number | undefined;
+    for (let i = 0; i < 40; i++) {
+      const fl = await callTool('list_frames', {});
+      const child = (
+        fl.structured?.data?.frames as Array<{frameIdx: number; url: string}>
+      ).find(f => f.frameIdx > 0 && f.url.endsWith('/twin'));
+      if (child) {
+        twinChildIdx = child.frameIdx;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    assert.notEqual(twinChildIdx, undefined);
+    await callTool('select_frame', {frameIdx: twinChildIdx});
+
+    const twinKidBp = await callTool('break_on_dom', {
+      selector: '#kidOnly',
+      type: 'attribute-modified',
+    });
+    assert.equal(twinKidBp.isError, false);
+    const twinTopBp = await callTool('break_on_dom', {
+      selector: '#topOnly',
+      type: 'attribute-modified',
+    });
+    assert.equal(twinTopBp.isError, true);
+    assert.equal(twinTopBp.structured?.error?.code, 'NOT_FOUND');
+
+    // R2: Child iframe history.pushState must keep DOM breakpoint listed and
+    // removable via remove_all without phantom pauses.
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { history.pushState({}, "", "/twin-child-spa"); return location.pathname; }',
+    });
+    const bpsAfterChildPush = await callTool('list_breakpoints', {});
+    assert.ok(
+      (
+        bpsAfterChildPush.structured?.data?.breakpoints as Array<{kind: string}>
+      ).some(b => b.kind === 'dom'),
+    );
+    const remChildSpa = await callTool('remove_breakpoint', {
+      action: 'remove_all',
+    });
+    assert.equal(
+      (remChildSpa.structured?.data?.removed as {domCount: number}).domCount,
+      1,
+    );
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { document.getElementById("kidOnly").setAttribute("data-after", "1"); return "ok"; }',
+    });
+    assert.equal(
+      (await callTool('get_paused_info', {includeScopes: false})).structured
+        ?.data?.paused,
+      false,
+    );
+
+    // E4: Child iframe same-URL location.reload() prunes dead DOM breakpoint.
+    await callTool('break_on_dom', {
+      selector: '#kidOnly',
+      type: 'attribute-modified',
+    });
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { window.__beforeReload = true; location.reload(); return "reloading"; }',
+    });
+    for (let i = 0; i < 40; i++) {
+      const check = await callTool('evaluate_script', {
+        mainWorld: true,
+        function: '() => Boolean(window.__beforeReload)',
+      });
+      if (!check.isError && check.structured?.data?.value === false) {
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    const bpsAfterChildReload = await callTool('list_breakpoints', {});
+    assert.equal(
+      (
+        bpsAfterChildReload.structured?.data?.breakpoints as Array<{
+          kind: string;
+        }>
+      ).some(b => b.kind === 'dom'),
+      false,
+    );
+
+    // E5: Deleting iframe while main frame is selected removes its DOM bp.
+    await callTool('break_on_dom', {
+      selector: '#kidOnly',
+      type: 'attribute-modified',
+    });
+    await callTool('select_frame', {frameIdx: 0});
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { document.querySelector("iframe")?.remove(); return "removed"; }',
+    });
+    const bpsAfterIframeRemove = await callTool('list_breakpoints', {});
+    assert.equal(
+      (
+        bpsAfterIframeRemove.structured?.data?.breakpoints as Array<{
+          kind: string;
+        }>
+      ).some(b => b.kind === 'dom'),
+      false,
+    );
+
+    // R3 & R4 & E3: Main-page scriptId + DOM breakpoints survive same-origin
+    // iframe navigation, failed forward nav, and #hash nav.
+    await callTool('navigate_page', {url: `${baseUrl}/a`});
+    const scriptsA = await callTool('list_scripts', {});
+    const bundleScript = (
+      scriptsA.structured?.data?.scripts as Array<{
+        scriptId: string;
+        url: string | null;
+      }>
+    ).find(s => s.url?.endsWith('/bundle.js'));
+    assert.ok(bundleScript);
+
+    const scriptBp = await callTool('set_breakpoint', {
+      scriptId: bundleScript.scriptId,
+      lineNumber: 1,
+    });
+    assert.equal(scriptBp.isError, false);
+    assert.equal(scriptBp.structured?.data?.restorable, false);
+    const scriptBpId = scriptBp.structured?.data?.breakpointId as string;
+
+    const mainDomBp = await callTool('break_on_dom', {
+      selector: '#out',
+      type: 'attribute-modified',
+    });
+    assert.equal(mainDomBp.isError, false);
+
+    // R3: Select same-origin iframe, navigate iframe to /b, switch back to main
+    // -> main page scriptId breakpoint MUST remain intact.
+    const framesA = await callTool('list_frames', {});
+    const childA = (
+      framesA.structured?.data?.frames as Array<{frameIdx: number; url: string}>
+    ).find(f => f.url.endsWith('/frame'));
+    assert.ok(childA);
+    await callTool('select_frame', {frameIdx: childA.frameIdx});
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: `() => { location.href = '${baseUrl}/b'; return 'moved'; }`,
+    });
+    await callTool('select_frame', {frameIdx: 0});
+    const bpsAfterR3 = await callTool('list_breakpoints', {});
+    assert.ok(
+      (
+        bpsAfterR3.structured?.data?.breakpoints as Array<{
+          breakpointId?: string;
+        }>
+      ).some(b => b.breakpointId === scriptBpId),
+      'Main page scriptId breakpoint must survive same-origin child iframe navigation',
+    );
+
+    // R4 & E3: Failed forward nav (no next history) and #hash nav preserve both
+    // scriptId breakpoint and DOM breakpoint.
+    const badForward = await callTool('navigate_page', {type: 'forward'});
+    assert.equal(badForward.isError, true);
+    assert.equal(badForward.structured?.error?.code, 'PRECONDITION_FAILED');
+
+    const hashNav = await callTool('navigate_page', {
+      url: `${baseUrl}/a#tab`,
+    });
+    assert.equal(hashNav.isError, false);
+
+    const bpsAfterHash = await callTool('list_breakpoints', {});
+    const bpListAfterHash = bpsAfterHash.structured?.data
+      ?.breakpoints as Array<{kind: string; breakpointId?: string}>;
+    assert.ok(bpListAfterHash.some(b => b.breakpointId === scriptBpId));
+    assert.ok(bpListAfterHash.some(b => b.kind === 'dom'));
+
+    const remAllAfterHash = await callTool('remove_breakpoint', {
+      action: 'remove_all',
+    });
+    assert.equal(
+      (remAllAfterHash.structured?.data?.removed as {domCount: number})
+        .domCount,
+      1,
+    );
+
+    // R5 & E2 & E1: Shadow DOM press_key succeeds, wrapper div press_key fails,
+    // and focus-redirecting input fails fill_element without writing to B.
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: `() => {
+        const host = document.createElement('div');
+        host.id = 'sh-host';
+        const sr = host.attachShadow({mode: 'open'});
+        const sInp = document.createElement('input');
+        sInp.id = 'shadowBox';
+        sr.appendChild(sInp);
+
+        const wrap = document.createElement('div');
+        wrap.id = 'wrapDiv';
+        const inner = document.createElement('input');
+        inner.id = 'innerInp';
+        wrap.appendChild(inner);
+
+        const inpA = document.createElement('input');
+        inpA.id = 'redirA';
+        inpA.value = 'expected';
+        const inpB = document.createElement('input');
+        inpB.id = 'redirB';
+        inpA.addEventListener('focus', () => inpB.focus());
+
+        document.body.append(host, wrap, inpA, inpB);
+        return 'mounted';
+      }`,
+    });
+
+    // R5: Shadow DOM input accepts press_key.
+    const shadowPress = await callTool('press_key', {
+      selector: '#shadowBox',
+      key: 'x',
+    });
+    assert.equal(shadowPress.isError, false);
+    const shadowVal = await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => document.getElementById("sh-host").shadowRoot.getElementById("shadowBox").value',
+    });
+    assert.equal(shadowVal.structured?.data?.value, 'x');
+
+    // E2: Wrapper div around focused inner input rejects press_key.
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { document.getElementById("innerInp").focus(); return "ok"; }',
+    });
+    const wrapPress = await callTool('press_key', {
+      selector: '#wrapDiv',
+      key: 'q',
+    });
+    assert.equal(wrapPress.isError, true);
+    assert.equal(wrapPress.structured?.error?.code, 'PRECONDITION_FAILED');
+    const innerVal = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => document.getElementById("innerInp").value',
+    });
+    assert.equal(innerVal.structured?.data?.value, '');
+
+    // E1: Focus-redirecting input rejects fill_element for both clear=false and clear=true.
+    const redirAppend = await callTool('fill_element', {
+      selector: '#redirA',
+      value: 'Z',
+      clear: false,
+    });
+    assert.equal(redirAppend.isError, true);
+    assert.equal(redirAppend.structured?.error?.code, 'CONFLICT');
+
+    const redirClear = await callTool('fill_element', {
+      selector: '#redirA',
+      value: 'ABC',
+      clear: true,
+    });
+    assert.equal(redirClear.isError, true);
+    assert.equal(redirClear.structured?.error?.code, 'CONFLICT');
+
+    const redirState = await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => ({a: document.getElementById("redirA").value, b: document.getElementById("redirB").value})',
+    });
+    assert.deepEqual(redirState.structured?.data?.value, {
+      a: 'expected',
+      b: '',
+    });
+
+    // R6: Closed WebSocket expires after 3+ subsequent navigations with no WS.
+    await callTool('navigate_page', {url: `${baseUrl}/ws-page`});
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => { ws.close(); return "closing"; }',
+    });
+    for (let i = 0; i < 20; i++) {
+      const wsList = await callTool('list_websocket_connections', {
+        includePreservedConnections: true,
+      });
+      const conns =
+        (wsList.structured?.data?.connections as Array<{status: string}>) ?? [];
+      if (conns.some(c => c.status === 'closed')) break;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    for (let n = 0; n < 4; n++) {
+      await callTool('navigate_page', {url: `${baseUrl}/b?nav=${n}`});
+    }
+    const wsAfter4Navs = await callTool('list_websocket_connections', {
+      includePreservedConnections: true,
+    });
+    assert.equal(
+      (wsAfter4Navs.structured?.data?.connections as unknown[]).length,
+      0,
+    );
+  });
+
+  await test('fill_element stops on redirected typing, detects cancelled edits and supports editing hosts', async () => {
+    await callTool('navigate_page', {url: baseUrl + '/b'});
+    const evaluate = async (fn: string) =>
+      (await callTool('evaluate_script', {function: fn, mainWorld: true}))
+        .structured?.data?.value;
+    await evaluate(`() => {
+      document.body.innerHTML = '<input id="first"><input id="second"><div contenteditable="true"><span id="inner">abc</span></div>';
+      first.oninput = () => second.focus();
+      return true;
+    }`);
+    const append = await callTool('fill_element', {
+      selector: '#first',
+      clear: false,
+      value: 'ABC',
+    });
+    assert.equal(append.structured?.error?.code, 'CONFLICT');
+    assert.deepEqual(await evaluate('()=>[first.value,second.value]'), [
+      'A',
+      '',
+    ]);
+    await evaluate(
+      '()=>{first.oninput=null; first.onbeforeinput=e=>e.preventDefault(); return true}',
+    );
+    const blocked = await callTool('fill_element', {
+      selector: '#first',
+      value: 'abc',
+    });
+    assert.equal(blocked.structured?.error?.code, 'CONFLICT');
+    assert.equal(await evaluate('()=>first.value'), 'A');
+    const edit = await callTool('fill_element', {
+      selector: '#inner',
+      value: 'X',
+    });
+    assert.equal(edit.isError, false, edit.text);
+    assert.equal(
+      await evaluate(
+        '()=>document.querySelector("[contenteditable]").textContent',
+      ),
+      'X',
+    );
+  });
+
+  await test('a failed history traversal cannot restore scripts from a different target', async () => {
+    await callTool('navigate_page', {url: baseUrl + '/oopif-host'});
+    const scripts = async (filter: string) =>
+      (await callTool('list_scripts', {filter})).structured?.data
+        ?.scripts as Array<{scriptId: string}>;
+    for (let i = 0; i < 50; i++) {
+      const frames = (await callTool('list_frames')).structured?.data
+        ?.frames as Array<{url: string}>;
+      if (frames.some(f => f.url.endsWith('/oopif'))) break;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    await callTool('select_frame', {frameIdx: 1});
+    assert.equal((await scripts('oopif.js')).length, 1);
+    const forward = await callTool('navigate_page', {type: 'forward'});
+    assert.equal(forward.structured?.error?.code, 'PRECONDITION_FAILED');
+    assert.deepEqual(await scripts('oopif.js'), []);
+    const [host] = await scripts('host-only.js');
+    const source = await callTool('get_script_source', {
+      scriptId: host.scriptId,
+    });
+    assert.match(String(source.structured?.data?.source), /__hostOnlyScript/);
+    await callTool('select_frame', {frameIdx: 1});
+    await callTool('navigate_page', {url: baseUrl + '/oopif-host#tab'});
+    const target = await callTool('evaluate_script', {
+      function: '()=>window===top',
+      mainWorld: true,
+    });
+    assert.equal(target.structured?.data?.value, true);
   });
 });

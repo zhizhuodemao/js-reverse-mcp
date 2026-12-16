@@ -50,7 +50,6 @@ function throwNavigationFailure(error: unknown): never {
 export async function waitForNavigationOrPause<T>(
   navigation: Promise<T>,
   debugger_: PauseStateReader,
-  stopNavigation: () => Promise<void>,
 ): Promise<NavigationWaitResult<T>> {
   const navigationResult = navigation.then(
     value => ({status: 'completed', value}) as const,
@@ -76,23 +75,7 @@ export async function waitForNavigationOrPause<T>(
 
   const result = await Promise.race([navigationResult, pauseResult]);
   stopped = true;
-  if (result.status === 'paused') {
-    await stopNavigation().catch(() => undefined);
-    // Page.stopLoading normally settles the Playwright navigation immediately.
-    // Even if it fails, goto/reload carries its own bounded timeout. Drain it so
-    // the tool mutex is never released while the navigation is still running.
-    await navigationResult;
-  }
   return result;
-}
-
-async function rebuildScriptsAfterNavigationFailure(
-  context: {reinitDebugger(): Promise<void>},
-  debugger_: PauseStateReader,
-): Promise<void> {
-  if (debugger_.isEnabled()) {
-    await context.reinitDebugger();
-  }
 }
 
 const PAGES_SNAPSHOT_DATA_SHAPE = {
@@ -222,7 +205,7 @@ export const newPage = defineTool({
 export const navigatePage = defineTool({
   name: 'navigate_page',
   description:
-    'Navigates, reloads, or moves history in the selected page. Waits for DOMContentLoaded only and returns early if execution pauses at a breakpoint. Does not clear cookies, storage, or cache. Invalidates previous scriptIds; URL and XHR breakpoints are restored when possible.',
+    'Navigates, reloads, or moves history in the selected page. Waits for DOMContentLoaded only and returns early if execution pauses at a breakpoint. Does not clear cookies, storage, or cache. A new document invalidates previous scriptIds. URL and XHR breakpoints are restored when possible.',
   annotations: {
     title: 'Navigate Page',
     category: ToolCategory.NAVIGATION,
@@ -291,6 +274,9 @@ export const navigatePage = defineTool({
 
     const debugger_ = context.debuggerContext;
     const urlBeforeNavigation = page.url();
+    // Finish the navigation command at commit. Only the passive load-state
+    // wait may be left pending when a script pauses during document loading.
+    const waitUntil = debugger_.isEnabled() ? 'commit' : 'domcontentloaded';
 
     // Use plain navigation without waitForEventsAfterAction to avoid creating
     // a CDP session during navigation. Anti-bot systems detect the extra
@@ -310,7 +296,7 @@ export const navigatePage = defineTool({
             execute: () =>
               page.goto(targetUrl, {
                 ...options,
-                waitUntil: 'domcontentloaded',
+                waitUntil,
                 ...(request.params.referer
                   ? {referer: request.params.referer}
                   : {}),
@@ -321,8 +307,7 @@ export const navigatePage = defineTool({
         }
         case 'back':
           return {
-            execute: () =>
-              page.goBack({...options, waitUntil: 'domcontentloaded'}),
+            execute: () => page.goBack({...options, waitUntil}),
             onCompleteLine: () => `Navigated back to ${page.url()}.`,
             pausedLine:
               'Navigation back started; execution is paused at a breakpoint.',
@@ -331,8 +316,7 @@ export const navigatePage = defineTool({
           };
         case 'forward':
           return {
-            execute: () =>
-              page.goForward({...options, waitUntil: 'domcontentloaded'}),
+            execute: () => page.goForward({...options, waitUntil}),
             onCompleteLine: () => `Navigated forward to ${page.url()}.`,
             pausedLine:
               'Navigation forward started; execution is paused at a breakpoint.',
@@ -341,8 +325,7 @@ export const navigatePage = defineTool({
           };
         case 'reload':
           return {
-            execute: () =>
-              page.reload({...options, waitUntil: 'domcontentloaded'}),
+            execute: () => page.reload({...options, waitUntil}),
             onCompleteLine: () => 'Reloaded the page.',
             pausedLine:
               'Page reload started; execution is paused at a breakpoint.',
@@ -350,58 +333,60 @@ export const navigatePage = defineTool({
       }
     })();
 
-    const runNav = async () =>
-      waitForNavigationOrPause(navSpec.execute(), debugger_, () =>
-        context.stopPageLoading(page),
-      );
-
-    request.signal?.throwIfAborted();
-    let navigationCompleted = false;
-    const result =
-      typeof context.runManagedNavigation === 'function'
-        ? await context.runManagedNavigation(runNav)
-        : await (async () => {
-            if (typeof context.prepareForNavigation === 'function') {
-              await context.prepareForNavigation();
-            } else if (debugger_.isEnabled()) {
-              debugger_.clearScripts();
-            }
-            return runNav();
-          })();
-    if (result.status === 'completed') {
-      if (result.value === null) {
-        // Same-document or non-HTTP navigations can return null without
-        // replaying scriptParsed for existing scripts.
-        await rebuildScriptsAfterNavigationFailure(context, debugger_);
-        if (navSpec.emptyHistoryError && page.url() === urlBeforeNavigation) {
+    const runNav = async (): Promise<NavigationWaitResult<unknown>> => {
+      const start = Date.now();
+      // A history entry may have exactly the same URL and different state.
+      let historyMoved = false;
+      const onFrame = (frame: ReturnType<typeof page.mainFrame>) => {
+        if (frame === page.mainFrame()) historyMoved = true;
+      };
+      if (navSpec.emptyHistoryError) page.on('framenavigated', onFrame);
+      try {
+        const value = await navSpec.execute();
+        if (
+          value === null &&
+          navSpec.emptyHistoryError &&
+          !historyMoved &&
+          page.url() === urlBeforeNavigation
+        ) {
           throw new ToolError('PRECONDITION_FAILED', navSpec.emptyHistoryError);
         }
+        if (waitUntil === 'commit' && value !== null) {
+          const remaining = Math.max(1, options.timeout - (Date.now() - start));
+          return await waitForNavigationOrPause(
+            page
+              .waitForLoadState('domcontentloaded', {timeout: remaining})
+              .then(() => value),
+            debugger_,
+          );
+        }
+        return {status: 'completed', value};
+      } catch (error) {
+        return {status: 'error', error};
+      } finally {
+        if (navSpec.emptyHistoryError) page.off('framenavigated', onFrame);
       }
-      navigationCompleted = true;
+    };
+
+    request.signal?.throwIfAborted();
+    const result = await context.runManagedNavigation(runNav);
+    const navigationCompleted = result.status === 'completed';
+    if (result.status === 'completed') {
       response.appendResponseLine(navSpec.onCompleteLine());
-      response.appendResponseLine(
-        'Previously obtained script IDs are now invalid.',
-      );
-    } else if (result.status === 'paused' || debugger_.isPaused()) {
+      if (result.value !== null) {
+        response.appendResponseLine(
+          'Previously obtained script IDs are now invalid.',
+        );
+      }
+    } else if (result.status === 'paused') {
       response.appendResponseLine(navSpec.pausedLine);
     } else {
-      const normalizedErr = normalizeToolError(result.error, {
-        readOnly: false,
-      });
-      // Do not block waiting on Debugger.disable/enable while a timed-out
-      // navigation is still in flight in the browser renderer; TargetState
-      // resyncs scripts once the document settles.
-      if (normalizedErr.code !== 'TIMEOUT') {
-        await rebuildScriptsAfterNavigationFailure(context, debugger_);
-      }
       throwNavigationFailure(result.error);
     }
 
     assertBrowserUrlAllowed(page.url());
 
-    // Restore XHR/event breakpoints and exception pause state after navigation
-    // — Chrome resets DOMDebugger state on page navigation.
-    if (navigationCompleted && debugger_.isEnabled()) {
+    if (navigationCompleted && result.value !== null && debugger_.isEnabled()) {
       await debugger_.restoreXHRBreakpoints();
       await debugger_.restoreEventListenerBreakpoints();
       await debugger_.restorePauseOnExceptions();

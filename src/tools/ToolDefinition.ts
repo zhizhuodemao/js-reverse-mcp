@@ -270,6 +270,10 @@ export type Context = Readonly<{
    */
   getSelectedFrameIfLive?(): Frame | undefined;
   /**
+   * True when the active debugger session is an independent OOPIF target.
+   */
+  isSelectedFrameOwnCdpTarget?(): boolean;
+  /**
    * Select a specific frame for code execution.
    * Also reinitializes the debugger for the frame's CDP session.
    */
