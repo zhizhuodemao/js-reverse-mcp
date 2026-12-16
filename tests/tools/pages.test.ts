@@ -12,7 +12,9 @@ import {McpContext} from '../../src/McpContext.js';
 import type {BrowserContext, Debugger} from '../../src/third_party/index.js';
 import {normalizeToolError} from '../../src/ToolError.js';
 import {
+  listPages,
   navigatePage,
+  newPage,
   selectPage,
   waitForNavigationOrPause,
 } from '../../src/tools/pages.js';
@@ -328,4 +330,39 @@ test('createPagesSnapshot handles an empty browser page list without throwing', 
   assert.deepEqual(context.getPages(), []);
   assert.throws(() => context.getSelectedPage(), /No page selected/);
   context.dispose();
+});
+
+test('new_page shows the selected 21st tab and list_pages still defaults to the first page', async () => {
+  const main = {};
+  const pages = Array.from({length: 21}, (_, i) => ({
+    url: () => 'https://example.test/' + i,
+    mainFrame: () => main,
+    goto: async () => undefined,
+  }));
+  const page = pages[20];
+  const context = {
+    getPages: () => pages,
+    newPage: async () => page,
+    createPagesSnapshot: async () => pages,
+    getSelectedPage: () => page,
+    getSelectedFrame: () => main,
+    isPageSelected: (candidate: unknown) => candidate === page,
+  } as never;
+  const result: Record<string, unknown> = {};
+  const response = {
+    appendResponseLine: () => undefined,
+    setStructuredContent: (v: Record<string, unknown>) =>
+      Object.assign(result, v),
+  } as never;
+  await newPage.handler(
+    {params: {url: page.url(), timeout: undefined}},
+    response,
+    context,
+  );
+  assert.deepEqual(result.pages, [
+    {pageIdx: 20, url: page.url(), selected: true},
+  ]);
+  await listPages.handler({params: {}}, response, context);
+  assert.equal((result.pages as unknown[]).length, 20);
+  assert.equal((result.pagination as {pageIdx: number}).pageIdx, 0);
 });

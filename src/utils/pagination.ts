@@ -35,7 +35,7 @@ export interface ValidatedPage<Item> {
   meta: PaginationMeta;
 }
 
-const DEFAULT_PAGE_SIZE = 20;
+export const DEFAULT_PAGE_SIZE = 20;
 
 export function paginate<Item>(
   items: readonly Item[],

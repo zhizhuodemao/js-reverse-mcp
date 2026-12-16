@@ -195,7 +195,9 @@ test('renderNetworkRequestDetail exposes Set-Cookie, failure, redirects, and exp
     responseBody: '<truncated>',
     failureText: 'net::ERR_FAILED',
     exportHints: ['responseBody truncated at 4096 bytes'],
-    redirectChainLines: ['reqid=8 GET https://example.test/old [success - 302]'],
+    redirectChainLines: [
+      'reqid=8 GET https://example.test/old [success - 302]',
+    ],
   });
   assert.deepEqual(rendered.data.request.requestHeaders, [
     '- authorization:[REDACTED]',

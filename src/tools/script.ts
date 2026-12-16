@@ -330,7 +330,9 @@ export const evaluateScript = defineTool({
 
     const handleEvalResult = async (rawString: string) => {
       request.signal?.throwIfAborted();
-      let parsed: {type: string; data: string};
+      let parsed:
+        | {type: 'base64' | 'error'; data: string}
+        | {type: 'json'; data?: string};
       try {
         parsed = JSON.parse(rawString);
       } catch {
@@ -376,9 +378,14 @@ export const evaluateScript = defineTool({
             byteLength: binaryData.length,
           });
         } else {
-          const textData = new TextEncoder().encode(
-            parsed.data === undefined ? 'undefined' : parsed.data,
-          );
+          if (parsed.data === undefined) {
+            throw new ToolError(
+              'PRECONDITION_FAILED',
+              'JavaScript already executed. The result serialized to undefined, which cannot be saved as JSON. No file was written. Check page state before retrying.',
+              {retryable: false},
+            );
+          }
+          const textData = new TextEncoder().encode(parsed.data);
           const res = await saveAfterEval(textData, 'json');
           response.appendResponseLine(
             `Saved JSON result to ${res.filename} (${textData.length} bytes).`,

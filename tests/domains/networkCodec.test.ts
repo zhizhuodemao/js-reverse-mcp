@@ -323,3 +323,29 @@ function createCookieRequest(opts: {
     url: () => 'https://example.test/api',
   } as unknown as HTTPRequest;
 }
+
+test('inline budgets count UTF-8 bytes, including separators, labels and truncation markers', async () => {
+  const exact = '😀'.repeat(1024);
+  const body = (text: string, contentType = 'text/plain') =>
+    getFormattedResponseBody(
+      createFinishedResponse({bodyBuffer: Buffer.from(text), contentType}),
+    );
+  assert.equal(await body(exact), exact);
+  for (const preview of [
+    await body(exact + '!'),
+    await body('测'.repeat(3000)),
+    await body('<p>' + exact + '</p>', 'text/html'),
+    getFormattedHeaderEntries([
+      {name: 'X-A', value: 'first'},
+      {name: 'X-B', value: exact},
+    ]).join('\n'),
+    getFormattedSetCookieEntries(
+      Array.from({length: 20}, (_, i) => 'k' + i + '=' + '测'.repeat(300)),
+    ).join('\n'),
+  ]) {
+    assert.ok(preview);
+    assert.match(preview, /truncated/);
+    assert.doesNotMatch(preview, /\uFFFD/);
+    assert.ok(Buffer.byteLength(preview) <= 4096);
+  }
+});

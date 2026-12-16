@@ -149,9 +149,7 @@ export const selectPage = defineTool({
     assertBrowserUrlAllowed(page.url());
     await page.bringToFront();
     await context.selectPage(page);
-    await appendPagesSnapshot(response, context, {
-      pageIdx: Math.floor(request.params.pageIdx / 20),
-    });
+    await appendPagesSnapshot(response, context);
   },
 });
 

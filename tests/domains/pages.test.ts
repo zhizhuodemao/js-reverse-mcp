@@ -85,7 +85,9 @@ test('renderPagesSnapshot emits frameSelectionInvalidated only when selected chi
     getSelectedFrameIfLive: () => mainFrame as unknown as Frame,
     isFrameSelectionInvalidated: () => false,
   };
-  const normalRendered = renderPagesSnapshot(await readPagesSnapshot(normalCtx));
+  const normalRendered = renderPagesSnapshot(
+    await readPagesSnapshot(normalCtx),
+  );
   assert.equal('frameSelectionInvalidated' in normalRendered.data, false);
   assert.equal(normalRendered.summary, '1 page, selected page 0');
 

@@ -8,6 +8,7 @@ import {formatBrowserUrlForOutput} from '../../LocalFileAccess.js';
 import type {Frame, Page} from '../../third_party/index.js';
 import type {Response} from '../../tools/ToolDefinition.js';
 import {
+  DEFAULT_PAGE_SIZE,
   paginateOrThrow,
   renderPaginationInfoLines,
   type PaginationMeta,
@@ -49,7 +50,6 @@ export async function readPagesSnapshot(
 ): Promise<PagesSnapshotResult> {
   await context.createPagesSnapshot();
   const pages = context.getPages();
-  const paginated = paginateOrThrow(pages, pagination);
 
   let selectedPageIdx: number | undefined;
   for (let i = 0; i < pages.length; i++) {
@@ -58,6 +58,15 @@ export async function readPagesSnapshot(
       break;
     }
   }
+
+  // Page-changing tools return the selected tab. list_pages always supplies
+  // explicit pagination options and keeps its default first page.
+  const paginated = paginateOrThrow(
+    pages,
+    pagination ?? {
+      pageIdx: Math.floor((selectedPageIdx ?? 0) / DEFAULT_PAGE_SIZE),
+    },
+  );
 
   let selectedFrameInfo: {url: string; name: string} | undefined;
   let frameSelectionInvalidated = false;

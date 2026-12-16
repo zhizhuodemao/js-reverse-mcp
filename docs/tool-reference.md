@@ -233,7 +233,7 @@ content is kept for human-readable compatibility.
 **Parameters:**
 
 - **cookieName** (string) _(optional)_: Exact cookie name matched against response Set-Cookie headers (oldest-first). Does not match outbound Cookie request headers.
-- **methods** (array) _(optional)_: HTTP verbs to match (case-insensitive, OR-ed). Distinct from resourceTypes.
+- **methods** (array) _(optional)_: Uppercase HTTP methods to match (OR-ed). Distinct from resourceTypes.
 - **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
 - **pageSize** (integer) _(optional)_: Maximum items per page. Defaults to 20.
 - **resourceTypes** (array) _(optional)_: Resource categories to match (OR-ed). Distinct from methods.

@@ -498,3 +498,13 @@ test('resume acknowledges running before the event and preserves a newer pause',
   await pending;
   assert.equal(context.isPaused(), true);
 });
+
+test('missing script URLs return a non-retryable NOT_FOUND', async () => {
+  const context = new DebuggerContext();
+  await context.enable(createSession().session);
+  await assert.rejects(context.getScriptSourceByUrl('missing.js'), {
+    code: 'NOT_FOUND',
+    retryable: false,
+  });
+  await context.disable();
+});

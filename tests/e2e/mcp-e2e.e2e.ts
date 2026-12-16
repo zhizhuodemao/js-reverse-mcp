@@ -2801,4 +2801,55 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.deepEqual(spoof.structured?.data?.value, {n: 3});
   });
+
+  await test('undefined results leave existing output untouched after JavaScript runs', async () => {
+    const outputFile = path.join(tmpOutDir, 'prior.json');
+    await fs.writeFile(outputFile, '42');
+    const result = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '()=>{window.ranOnce=1}',
+      outputFile,
+      confirmOverwrite: true,
+    });
+    assert.equal(result.structured?.error?.code, 'PRECONDITION_FAILED');
+    assert.equal(result.structured?.error?.retryable, false);
+    assert.match(
+      result.text,
+      /already executed.*undefined.*No file was written/,
+    );
+    assert.equal(await fs.readFile(outputFile, 'utf8'), '42');
+    const state = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '()=>window.ranOnce',
+    });
+    assert.equal(state.structured?.data?.value, 1);
+  });
+
+  await test('init script IDs are unique across tabs and clear uses the correct CDP identifier', async () => {
+    const first = await callTool('add_init_script', {
+      source: 'window.onA=true',
+    });
+    const id = first.structured?.data?.id;
+    assert.ok(id);
+    await callTool('new_page', {url: baseUrl + '/b'});
+    const second = await callTool('add_init_script', {
+      source: 'window.onB=true',
+    });
+    const secondId = second.structured?.data?.id;
+    assert.ok(Number(secondId) > Number(id));
+    const stale = await callTool('remove_init_script', {id});
+    assert.equal(stale.structured?.error?.code, 'NOT_FOUND');
+    const readHook = async () => {
+      await callTool('navigate_page', {type: 'reload'});
+      const state = await callTool('evaluate_script', {
+        mainWorld: true,
+        function: '()=>!!window.onB',
+      });
+      return state.structured?.data?.value;
+    };
+    assert.equal(await readHook(), true);
+    const cleared = await callTool('remove_init_script', {all: true});
+    assert.deepEqual(cleared.structured?.data?.removedIds, [secondId]);
+    assert.equal(await readHook(), false);
+  });
 });

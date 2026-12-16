@@ -16,7 +16,6 @@ import {
   getFormattedHeaderEntries,
   getFormattedRequestBody,
   getFormattedRequestTiming,
-  getFormattedResponseBody,
   getFormattedSetCookieEntries,
   getHeadersExcludingSetCookie,
   getRequestHeadersArray,
@@ -28,6 +27,7 @@ import {
   getShortDescriptionForRequestAsync,
   getStatusFromRequestAsync,
   isRequestPending,
+  readResponseBodyPreview,
 } from './networkCodec.js';
 
 export interface NetworkReadContext {
@@ -204,10 +204,7 @@ export async function readNetworkRequestDetail(
     getHeadersExcludingSetCookie(responseHeadersArray);
   const setCookieHeaders = getSetCookieHeaders(responseHeadersArray);
   const responseBody = httpResponse
-    ? await getFormattedResponseBody(httpResponse)
-    : undefined;
-  const sizes = httpResponse
-    ? await httpRequest.sizes?.().catch(() => undefined)
+    ? await readResponseBodyPreview(httpResponse)
     : undefined;
 
   const exportHints = computeNetworkRequestExportHintsFromSnapshot({
@@ -223,7 +220,7 @@ export async function readNetworkRequestDetail(
     contentType: httpResponse
       ? getHeaderValueCaseInsensitive(httpResponse.headers(), 'content-type')
       : undefined,
-    responseBodySize: sizes?.responseBodySize ?? 0,
+    responseBodySize: responseBody?.byteLength ?? 0,
   });
 
   const redirectChain: HTTPRequest[] = [];
@@ -265,7 +262,7 @@ export async function readNetworkRequestDetail(
     setCookieLines: setCookieHeaders.length
       ? getFormattedSetCookieEntries(setCookieHeaders)
       : [],
-    responseBody,
+    responseBody: responseBody?.text,
     failureText: failure?.errorText,
     exportHints,
     redirectChainLines,

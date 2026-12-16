@@ -61,7 +61,7 @@ export const listFrames = defineTool({
       : context.getSelectedFrame();
     const frameSelectionInvalidated = Boolean(
       context.isFrameSelectionInvalidated?.() ||
-      (context.getSelectedFrameIfLive && currentFrame === undefined),
+        (context.getSelectedFrameIfLive && currentFrame === undefined),
     );
 
     const paginated = paginateOrThrow(frames, {

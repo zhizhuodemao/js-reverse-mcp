@@ -34,10 +34,13 @@ import type {
   InitScriptEntry,
   ToolCapability,
 } from './tools/ToolDefinition.js';
+import {createPositiveIdGenerator} from './utils/idGenerator.js';
 import {WaitForHelper} from './WaitForHelper.js';
 import type {WebSocketData} from './WebSocketCollector.js';
 import {WebSocketCollector} from './WebSocketCollector.js';
 
+// CDP identifiers are session-local and can collide across tabs.
+const nextInitScriptId = createPositiveIdGenerator();
 const MAX_TRAFFIC_SUMMARY_CACHE_ENTRIES = 100;
 
 function getExtensionFromMimeType(mimeType: string) {
@@ -68,7 +71,10 @@ export class McpContext implements Context {
     Page,
     Map<number, {version: number; summary: TrafficSummary}>
   >();
-  #initScripts = new WeakMap<Page, Map<string, InitScriptEntry>>();
+  #initScripts = new WeakMap<
+    Page,
+    Map<string, {entry: InitScriptEntry; cdpIdentifier: string}>
+  >();
   #blockedUrls = new WeakMap<Page, string[]>();
   #deviceEmulation = new WeakMap<Page, DeviceEmulationState>();
 
@@ -322,7 +328,7 @@ export class McpContext implements Context {
       },
     )) as {identifier: string};
     const entry: InitScriptEntry = {
-      id: result.identifier,
+      id: String(nextInitScriptId()),
       ...(name ? {name} : {}),
       source,
       createdAt: Date.now(),
@@ -332,20 +338,23 @@ export class McpContext implements Context {
       pageScripts = new Map();
       this.#initScripts.set(page, pageScripts);
     }
-    pageScripts.set(entry.id, entry);
+    pageScripts.set(entry.id, {entry, cdpIdentifier: result.identifier});
     return entry;
   }
 
   listInitScripts(): InitScriptEntry[] {
     const page = this.getSelectedPage();
     const pageScripts = this.#initScripts.get(page);
-    return pageScripts ? Array.from(pageScripts.values()) : [];
+    return pageScripts
+      ? Array.from(pageScripts.values(), record => record.entry)
+      : [];
   }
 
   async removeInitScript(id: string): Promise<void> {
     const page = this.getSelectedPage();
     const pageScripts = this.#initScripts.get(page);
-    if (!pageScripts?.has(id)) {
+    const record = pageScripts?.get(id);
+    if (!pageScripts || !record) {
       throw new ToolError(
         'NOT_FOUND',
         `Init script "${id}" was not found on the selected page.`,
@@ -353,7 +362,7 @@ export class McpContext implements Context {
     }
     const session = await this.sessionProvider.getSession(page);
     await session.send('Page.removeScriptToEvaluateOnNewDocument', {
-      identifier: id,
+      identifier: record.cdpIdentifier,
     });
     pageScripts.delete(id);
   }
@@ -370,10 +379,10 @@ export class McpContext implements Context {
     const session = await this.sessionProvider.getSession(page);
     const removedIds: string[] = [];
     const failedIds: string[] = [];
-    for (const id of [...pageScripts.keys()]) {
+    for (const [id, record] of pageScripts) {
       try {
         await session.send('Page.removeScriptToEvaluateOnNewDocument', {
-          identifier: id,
+          identifier: record.cdpIdentifier,
         });
         pageScripts.delete(id);
         removedIds.push(id);

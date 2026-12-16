@@ -975,7 +975,8 @@ export class DebuggerContext {
     }
 
     if (scripts.length === 0) {
-      throw new Error(
+      throw new ToolError(
+        'NOT_FOUND',
         `No script found matching URL "${url}". Use list_scripts to see available scripts.`,
       );
     }

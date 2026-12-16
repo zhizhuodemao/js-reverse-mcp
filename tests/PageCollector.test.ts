@@ -818,7 +818,10 @@ test('reqids are monotonic across pages and clears while getById stays page-scop
 
   const idA1 = collector.getIdForResource(reqA1);
   const idB1 = collector.getIdForResource(reqB1);
-  assert.ok(idB1 > idA1, `Expected monotonic reqid across pages (${idB1} > ${idA1})`);
+  assert.ok(
+    idB1 > idA1,
+    `Expected monotonic reqid across pages (${idB1} > ${idA1})`,
+  );
   assert.equal(collector.getById(pageA, idA1), reqA1);
   assert.throws(() => collector.getById(pageB, idA1), {code: 'NOT_FOUND'});
 
@@ -826,5 +829,8 @@ test('reqids are monotonic across pages and clears while getById stays page-scop
   const reqA2 = createFakeRequest('https://x/a2', pageA.mainFrame());
   emitA(reqA2);
   const idA2 = collector.getIdForResource(reqA2);
-  assert.ok(idA2 > idB1, `Expected monotonic reqid after clear (${idA2} > ${idB1})`);
+  assert.ok(
+    idA2 > idB1,
+    `Expected monotonic reqid after clear (${idA2} > ${idB1})`,
+  );
 });

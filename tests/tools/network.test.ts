@@ -29,6 +29,14 @@ test('positive integer resource IDs reject 0, negatives, and decimals while allo
   assert.equal(getNetworkSchema.parse({reqid: 1}).reqid, 1);
 
   const listNetworkSchema = zod.object(listNetworkRequests.schema);
+  assert.throws(() => listNetworkSchema.parse({methods: ['get']}));
+  assert.deepEqual(listNetworkSchema.parse({methods: ['GET']}).methods, [
+    'GET',
+  ]);
+  assert.match(
+    listNetworkRequests.schema.methods.description ?? '',
+    /uppercase/i,
+  );
   assert.equal(listNetworkSchema.parse({pageIdx: 0}).pageIdx, 0);
 
   const saveNetworkSchema = zod.object(saveNetworkRequest.schema);

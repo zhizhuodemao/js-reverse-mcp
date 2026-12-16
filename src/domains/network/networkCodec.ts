@@ -362,10 +362,16 @@ export function getFormattedSetCookieEntries(
   setCookieHeaders: string[],
 ): string[] {
   const entryLabel = setCookieHeaders.length === 1 ? 'entry' : 'entries';
-  return [
-    `${setCookieHeaders.length} ${entryLabel}`,
-    ...setCookieHeaders.map(header => `- ${formatSetCookieNameValue(header)}`),
-  ];
+  return getSizeLimitedLines(
+    [
+      `${setCookieHeaders.length} ${entryLabel}`,
+      ...setCookieHeaders.map(
+        header => `- ${formatSetCookieNameValue(header)}`,
+      ),
+    ],
+    HEADER_CONTEXT_SIZE_LIMIT,
+    'Set-Cookie entries',
+  );
 }
 
 export async function getSetCookieFlowRequestLine(
@@ -384,29 +390,46 @@ export async function getFormattedResponseBody(
   httpResponse: HTTPResponse,
   sizeLimit = BODY_CONTEXT_SIZE_LIMIT,
 ): Promise<string | undefined> {
+  return (await readResponseBodyPreview(httpResponse, sizeLimit)).text;
+}
+
+export async function readResponseBodyPreview(
+  httpResponse: HTTPResponse,
+  sizeLimit = BODY_CONTEXT_SIZE_LIMIT,
+): Promise<{text: string; byteLength: number}> {
   const read = await readResponseBody(httpResponse);
   if (!read.ok) {
-    return `<${read.error}>`;
+    return {
+      text: getSizeLimitedString('<' + read.error + '>', sizeLimit),
+      byteLength: 0,
+    };
   }
   const responseBuffer = read.buffer;
+  const byteLength = responseBuffer.length;
 
   if (isUtf8(responseBuffer)) {
-    const responseAsTest = responseBuffer.toString('utf-8');
+    const responseText = responseBuffer.toString('utf-8');
     const contentType = getHeaderValue(httpResponse.headers(), 'content-type');
 
-    if (responseAsTest.length === 0) {
-      return `<empty response>`;
+    if (!byteLength) {
+      return {
+        text: getSizeLimitedString('<empty response>', sizeLimit),
+        byteLength,
+      };
     }
 
-    return getFormattedTextBody(
-      responseAsTest,
-      contentType,
-      sizeLimit,
-      'responseBody',
-    );
+    return {
+      byteLength,
+      text: getFormattedTextBody(
+        responseText,
+        contentType,
+        sizeLimit,
+        'responseBody',
+      ),
+    };
   }
 
-  return `<binary data>`;
+  return {text: getSizeLimitedString('<binary data>', sizeLimit), byteLength};
 }
 
 export async function getFormattedRequestBody(
@@ -622,7 +645,7 @@ export function computeNetworkRequestExportHintsFromSnapshot(
       );
     } else if (snapshot.responseBodySize > BODY_CONTEXT_SIZE_LIMIT) {
       hints.push(
-        `Response body is ${snapshot.responseBodySize} bytes and truncated inline (reqid=${reqid}); full body requires save_network_request(part="responseBody").`,
+        `Response body is ${snapshot.responseBodySize} bytes before preview formatting (reqid=${reqid}); full body requires save_network_request(part="responseBody").`,
       );
     }
   }
@@ -668,12 +691,18 @@ export async function getNetworkRequestExportHints(
   });
 }
 
-function getSizeLimitedString(text: string, sizeLimit: number) {
-  if (text.length > sizeLimit) {
-    return `${text.substring(0, sizeLimit)}... <truncated ${text.length - sizeLimit} chars>`;
-  }
-
-  return `${text}`;
+function getSizeLimitedString(
+  text: string,
+  sizeLimit: number,
+  marker = '... <truncated>',
+): string {
+  if (Buffer.byteLength(text) <= sizeLimit) return text;
+  if (sizeLimit <= 0) return '';
+  if (Buffer.byteLength(marker) > sizeLimit) return '...'.slice(0, sizeLimit);
+  // Buffer.write never writes a partial UTF-8 character.
+  const prefix = Buffer.alloc(sizeLimit - Buffer.byteLength(marker));
+  const written = prefix.write(text, 'utf8');
+  return prefix.toString('utf8', 0, written) + marker;
 }
 
 function formatInlineHeaderValue(name: string, value: string): string {
@@ -748,7 +777,10 @@ function getFormattedTextBody(
   const normalizedContentType = contentType.toLowerCase();
 
   if (isMultipartContentType(normalizedContentType)) {
-    return getMultipartBodySummary(text, contentType, exactPart);
+    return getSizeLimitedString(
+      getMultipartBodySummary(text, contentType, exactPart),
+      sizeLimit,
+    );
   }
 
   if (isHtmlContentType(normalizedContentType)) {
@@ -781,9 +813,7 @@ function formatPreviewWithNote(
   text: string,
   sizeLimit: number,
 ): string {
-  const prefix = `<${note}>\n`;
-  const textLimit = Math.max(0, sizeLimit - prefix.length);
-  return `${prefix}${getSizeLimitedString(text, textLimit)}`;
+  return getSizeLimitedString('<' + note + '>\n' + text, sizeLimit);
 }
 
 function compactMarkupForPreview(text: string): string {
@@ -903,29 +933,13 @@ function getSizeLimitedLines(
   sizeLimit: number,
   omittedLabel: string,
 ): string[] {
-  const result: string[] = [];
-  let used = 0;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const lineSize = line.length + 1;
-    if (used + lineSize <= sizeLimit) {
-      result.push(line);
-      used += lineSize;
-      continue;
-    }
-
-    const remaining = sizeLimit - used;
-    if (remaining > 40) {
-      result.push(getSizeLimitedString(line, remaining));
-    }
-    result.push(
-      `- ... <truncated ${lines.length - i} ${omittedLabel}; save_network_request provides exact values>`,
-    );
-    break;
-  }
-
-  return result;
+  const text = lines.join('\n');
+  if (Buffer.byteLength(text) <= sizeLimit) return lines;
+  return getSizeLimitedString(
+    text,
+    sizeLimit,
+    '... <truncated ' + omittedLabel + '>',
+  ).split('\n');
 }
 
 function headersWillBeTruncated(headers: HeaderEntry[]): boolean {
@@ -941,7 +955,14 @@ function setCookieValuesWillBeOmitted(setCookieHeaders: string[]): boolean {
 }
 
 function headerLinesSize(headers: HeaderEntry[]): number {
-  return headers.map(({name, value}) => `- ${name}:${value}`).join('\n').length;
+  return Buffer.byteLength(
+    headers
+      .map(
+        ({name, value}) =>
+          '- ' + name + ':' + formatInlineHeaderValue(name, value),
+      )
+      .join('\n'),
+  );
 }
 
 async function getNetworkRequestSnapshot(httpRequest: HTTPRequest) {

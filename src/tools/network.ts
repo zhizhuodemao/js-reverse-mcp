@@ -103,7 +103,7 @@ export const listNetworkRequests = defineTool({
       .array(zod.enum(HTTP_METHODS))
       .optional()
       .describe(
-        'HTTP verbs to match (case-insensitive, OR-ed). Distinct from resourceTypes.',
+        'Uppercase HTTP methods to match (OR-ed). Distinct from resourceTypes.',
       ),
     resourceTypes: zod
       .array(zod.enum(FILTERABLE_RESOURCE_TYPES))
