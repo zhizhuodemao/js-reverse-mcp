@@ -259,11 +259,21 @@ test('reinitialization can preserve and restore code and XHR breakpoints', async
   await context.enable(fake.session);
   await context.setBreakpoint('https://example.test/app.js', 4);
   await context.setXHRBreakpoint('/api/');
+  await context.setEventListenerBreakpoint('click');
   const definitions = context.getBreakpoints();
 
   await context.disable({preserveBreakpoints: true});
   assert.equal(context.getBreakpoints().length, 1);
   assert.deepEqual(context.getXHRBreakpoints(), ['/api/']);
+  assert.deepEqual(context.getEventListenerBreakpoints(), [
+    {eventName: 'click'},
+  ]);
+  for (const method of [
+    'DOMDebugger.removeXHRBreakpoint',
+    'DOMDebugger.removeEventListenerBreakpoint',
+  ]) {
+    assert.ok(fake.commands.some(command => command.method === method));
+  }
 
   await context.enable(fake.session);
   await context.restoreBreakpoints(definitions);

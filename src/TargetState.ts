@@ -502,6 +502,13 @@ export class TargetState {
     options: {isDebuggerInitialized?: boolean} = {},
   ): Promise<void> {
     const oldPage = this.#selectedPage;
+    // Re-enabling the same target resumes paused JS and discards local breakpoints.
+    if (newPage === oldPage) {
+      if (this.#frameSelection.kind !== 'main') {
+        await this.selectFrame(newPage.mainFrame());
+      }
+      return;
+    }
     const oldSelection = this.#frameSelection;
     if (oldPage) {
       this.#unbindPage(oldPage);

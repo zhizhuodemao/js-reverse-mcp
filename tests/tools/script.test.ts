@@ -140,7 +140,7 @@ test('evaluate_script terminates active Runtime work when cancelled', async () =
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(terminateCalls, 1);
   evaluation.resolve(JSON.stringify({type: 'json', data: '1'}));
-  await call;
+  await assert.rejects(call, /cancelled/);
 });
 
 test('evaluate_script accepts a running-page local file at the 10 MiB limit', async () => {
@@ -421,4 +421,41 @@ test('evaluate_script preflight rejects read-only directory and read-only file b
     await fs.chmod(roFile, 0o600).catch(() => undefined);
     await fs.rm(root, {recursive: true, force: true});
   }
+});
+
+test('evaluate_script discards late results after cancellation before writing outputFile', async () => {
+  const controller = new AbortController();
+  let writes = 0;
+  await assert.rejects(
+    evaluateScript.handler(
+      {
+        params: {
+          function: 'async () => 42',
+          mainWorld: true,
+          outputFile: path.join(
+            os.tmpdir(),
+            'cancelled-' + process.pid + '.json',
+          ),
+          confirmOverwrite: false,
+        },
+        signal: controller.signal,
+      },
+      createResponse([]) as never,
+      {
+        debuggerContext: {isEnabled: () => false},
+        terminateExecution: async () => undefined,
+        getSelectedFrame: () => ({
+          evaluate: async () => {
+            controller.abort();
+            return JSON.stringify({type: 'json', data: '42'});
+          },
+        }),
+        saveFile: async () => {
+          writes++;
+        },
+      } as never,
+    ),
+    {name: 'AbortError'},
+  );
+  assert.equal(writes, 0);
 });

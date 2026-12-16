@@ -88,7 +88,12 @@ async function runClearSiteData(clearBrowserCache: boolean) {
     cookies: async () => [],
     clearCookies: async () => undefined,
     newCDPSession: async () => ({
-      send: async (method: string) => {
+      send: async (method: string, params?: {storageTypes: string}) => {
+        if (method === 'Storage.clearDataForOrigin') {
+          const types = params!.storageTypes.split(',');
+          assert.ok(types.includes('local_storage'));
+          assert.ok(!types.includes('cookies') && !types.includes('all'));
+        }
         commands.push(method);
       },
       detach: async () => undefined,

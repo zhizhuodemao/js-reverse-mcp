@@ -338,7 +338,9 @@ export const clearSiteData = defineTool({
           try {
             await session.send('Storage.clearDataForOrigin', {
               origin,
-              storageTypes: 'all',
+              // Cookies are deliberately scoped by name/domain/path above.
+              storageTypes:
+                'file_systems,indexeddb,local_storage,shader_cache,websql,service_workers,cache_storage,interest_groups,shared_storage,storage_buckets,other',
             });
             clearedStorageOrigins.push(origin);
           } catch (error) {
@@ -418,7 +420,7 @@ export const clearSiteData = defineTool({
       `Origin storage cleared: ${originStorageStatus}`,
     );
     response.appendResponseLine(
-      `Origin storage types attempted: all (localStorage, IndexedDB, Cache Storage, Service Workers, WebSQL, file systems, storage buckets, shared storage, and related CDP-supported data)`,
+      `Origin storage types attempted: non-cookie storage (localStorage, IndexedDB, Cache Storage, Service Workers, WebSQL, file systems, storage buckets, shared storage, and related CDP-supported data)`,
     );
     response.appendResponseLine(
       `Origin storage cleared for: ${formatValues(clearedStorageOrigins)}`,

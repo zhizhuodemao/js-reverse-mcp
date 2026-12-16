@@ -2457,6 +2457,18 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
         '() => { setTimeout(() => window.runInlineTarget(), 20); return true; }',
     });
     const paused1 = await waitForPause();
+    const pages = (await callTool('list_pages', {pageSize: 100})).structured
+      ?.data?.pages as Array<{selected: boolean; pageIdx: number}>;
+    const current = pages.find(page => page.selected);
+    assert.ok(current);
+    const reselected = await callTool('select_page', {
+      pageIdx: current.pageIdx,
+    });
+    assert.equal(reselected.isError, false, reselected.text);
+    const afterSelection = await callTool('get_paused_info', {
+      includeScopes: false,
+    });
+    assert.equal(afterSelection.structured?.data?.paused, true);
     const frame0 = (
       paused1.structured?.data?.callFrames as Array<{
         location: {lineNumber: number};

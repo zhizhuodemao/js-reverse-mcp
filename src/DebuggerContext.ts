@@ -277,6 +277,20 @@ export class DebuggerContext {
       removeCdpEventListener(client, 'Debugger.paused', this.#onPaused);
       removeCdpEventListener(client, 'Debugger.resumed', this.#onResumed);
 
+      // DOMDebugger state survives Debugger.disable on cached sessions.
+      // Keep the definitions for restore, but remove the old registrations.
+      await Promise.allSettled([
+        ...Array.from(this.#xhrBreakpoints, url =>
+          client.send('DOMDebugger.removeXHRBreakpoint', {url}),
+        ),
+        ...Array.from(this.#eventBreakpoints.values(), event =>
+          client.send('DOMDebugger.removeEventListenerBreakpoint', event),
+        ),
+      ]);
+      for (const id of [...this.#domBreakpoints.keys()]) {
+        // Node resolution may fail if the old document has already detached.
+        await this.removeDOMBreakpoint(id).catch(() => undefined);
+      }
       try {
         await client.send('Debugger.disable');
       } catch {

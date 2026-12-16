@@ -143,6 +143,7 @@ test('set_breakpoint expands multiple occurrences on a single line and marks scr
             },
           ],
         }),
+        getScriptsByUrl: () => [{scriptId: 's-1'}, {scriptId: 's-2'}],
         getScriptById: () => ({
           scriptId: 's-1',
           url: 'https://example.test/min.js',
@@ -150,14 +151,19 @@ test('set_breakpoint expands multiple occurrences on a single line and marks scr
         getScriptSource: async () => ({
           scriptSource: 'window.mark = 1; window.mark = 2;',
         }),
-        setBreakpoint: async (url: string, line: number, col: number) => {
+        setBreakpointByScriptId: async (
+          scriptId: string,
+          line: number,
+          col: number,
+        ) => {
+          assert.equal(scriptId, 's-1');
           capturedCol = col;
           return {
             breakpointId: 'bp-min-2',
-            url,
+            scriptId,
             lineNumber: line,
             columnNumber: col,
-            restorable: true,
+            restorable: false,
             locations: [],
           };
         },
@@ -300,6 +306,7 @@ test('set_breakpoint(text) converts inline script coordinates using startLine an
         getScriptSource: async () => ({
           scriptSource: '\n\n\n\n\n\n  window.targetMark = 1;\n',
         }),
+        getScriptsByUrl: () => [{}],
         getScriptById: () => ({
           scriptId: 'inline-1',
           url: 'http://127.0.0.1/page.html',
@@ -361,6 +368,7 @@ test('set_breakpoint(text) converts inline script coordinates using startLine an
         getScriptSource: async () => ({
           scriptSource: 'const a = 1; window.targetMark = 2;',
         }),
+        getScriptsByUrl: () => [{}],
         getScriptById: () => ({
           scriptId: 'inline-2',
           url: 'http://127.0.0.1/one-line.html',
@@ -433,14 +441,20 @@ test('set_breakpoint(text) converts inline script coordinates using startLine an
           hash: 'h3',
           hasSourceURL: true,
         }),
-        setBreakpoint: async (url: string, line: number, col: number) => {
+        setBreakpointByScriptId: async (
+          id: string,
+          line: number,
+          col: number,
+        ) => {
+          assert.equal(id, 'inline-named');
+          const url = 'fixture-named.js';
           calls.push({url, line, col});
           return {
             breakpointId: 'bp-3',
             url,
             lineNumber: line,
             columnNumber: col,
-            restorable: true,
+            restorable: false,
             locations: [
               {scriptId: 'inline-named', lineNumber: line, columnNumber: col},
             ],
@@ -451,6 +465,7 @@ test('set_breakpoint(text) converts inline script coordinates using startLine an
   );
   assert.deepEqual(calls, [{url: 'fixture-named.js', line: 2, col: 2}]);
   assert.equal(structured.lineNumber, 3);
+  assert.equal(structured.restorable, false);
   assert.equal(structured.columnNumber, 2);
 });
 

@@ -260,6 +260,7 @@ export const evaluateScript = defineTool({
       );
     }
 
+    request.signal?.throwIfAborted();
     const callExpression = localFile
       ? `(${fnString})(${JSON.stringify({localFile})})`
       : `(${fnString})()`;
@@ -315,6 +316,7 @@ export const evaluateScript = defineTool({
     }`;
 
     const handleEvalResult = async (rawString: string) => {
+      request.signal?.throwIfAborted();
       let parsed: {type: string; data: string};
       try {
         parsed = JSON.parse(rawString);
@@ -335,6 +337,7 @@ export const evaluateScript = defineTool({
           kind: 'binary' | 'json',
         ) => {
           try {
+            request.signal?.throwIfAborted();
             return await context.saveFile(data, outputFile, {
               confirmOverwrite: request.params.confirmOverwrite,
             });
@@ -438,6 +441,7 @@ export const evaluateScript = defineTool({
           `(${wrapPausedResult()})()`,
         );
 
+        request.signal?.throwIfAborted();
         if (result.exceptionDetails) {
           const errMsg =
             result.exceptionDetails.exception?.description ||

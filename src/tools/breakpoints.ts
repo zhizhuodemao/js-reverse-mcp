@@ -798,7 +798,12 @@ export const setBreakpoint = defineTool({
         contextLine = match.lineText;
         contextCol = match.columnNumber;
 
-        if (matchUrl) {
+        // Named dynamic scripts can acquire a URL twin even after this lookup.
+        if (
+          matchUrl &&
+          !script?.hasSourceURL &&
+          debugger_.getScriptsByUrl(matchUrl).length === 1
+        ) {
           breakpointInfo = await debugger_.setBreakpoint(
             matchUrl,
             zeroBasedLine,
@@ -814,7 +819,7 @@ export const setBreakpoint = defineTool({
             zeroBasedCol,
             condition,
           );
-          resolvedUrl = null;
+          resolvedUrl = matchUrl || null;
           resolvedScriptId = match.scriptId;
           zeroBasedLine = breakpointInfo.lineNumber;
           zeroBasedCol = breakpointInfo.columnNumber;
