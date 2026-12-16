@@ -7,6 +7,11 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
+import {
+  exportNetworkRequestPart,
+  getFormattedRequestBody,
+} from '../../src/domains/network/networkCodec.js';
+import {formatWebSocketFrameDetail} from '../../src/domains/websocket/renderWebSocket.js';
 import {zod} from '../../src/third_party/index.js';
 import {getRequestInitiator} from '../../src/tools/execution.js';
 import {
@@ -42,4 +47,38 @@ test('positive integer resource IDs reject 0, negatives, and decimals while allo
   const initiatorSchema = zod.object(getRequestInitiator.schema);
   assert.throws(() => initiatorSchema.parse({reqid: 0}));
   assert.equal(initiatorSchema.parse({reqid: 1}).reqid, 1);
+});
+
+test('HTTP and WebSocket previews preserve JSON literals and duplicate keys', async () => {
+  const text = '{ "id":9007199254740993, "id":"\\u0041" }';
+  const req = {
+    postData: () => text,
+    headers: () => ({'content-type': 'application/json'}),
+  };
+  assert.equal(await getFormattedRequestBody(req as never), text);
+  const lines = formatWebSocketFrameDetail({
+    requestId: 'a',
+    index: 0,
+    direction: 'sent',
+    timestamp: 1,
+    opcode: 1,
+    payloadBytes: Buffer.byteLength(text),
+    payloadData: text,
+  });
+  assert.equal(lines.at(-1), text);
+});
+
+test('queryParams exports inherited object names and repeated keys intact', async () => {
+  const req = {
+    url: () =>
+      'https://example.test/?constructor=A&toString=B&__proto__=one&__proto__=two',
+    failure: () => null,
+    timing: () => ({responseEnd: 1}),
+  };
+  const {data} = await exportNetworkRequestPart(req as never, 'queryParams');
+  assert.deepEqual(JSON.parse(Buffer.from(data).toString()).params, {
+    constructor: 'A',
+    toString: 'B',
+    ['__proto__']: ['one', 'two'],
+  });
 });

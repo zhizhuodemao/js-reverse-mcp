@@ -602,8 +602,7 @@ export class DebuggerContext {
     const variables: ScopeVariable[] = [];
 
     for (const prop of result.result) {
-      // Skip internal properties
-      if (prop.name.startsWith('__') || prop.name === 'this') {
+      if (prop.name === 'this') {
         continue;
       }
 
@@ -615,7 +614,10 @@ export class DebuggerContext {
       variables.push({
         name: prop.name,
         type: value.type,
-        value: value.value ?? value.description ?? `[${value.type}]`,
+        value:
+          value.subtype === 'null'
+            ? null
+            : (value.value ?? value.description ?? `[${value.type}]`),
         description: value.description,
       });
     }
@@ -715,7 +717,7 @@ export class DebuggerContext {
 
   /**
    * Convert a settled remote value to ordinary JSON-compatible data without
-   * executing JavaScript in the paused page.
+   * invoking user-defined getters or toJSON methods.
    */
   async materializeRemoteObject(remote: RemoteObject): Promise<unknown> {
     if (!this.#client) {
@@ -766,6 +768,27 @@ export class DebuggerContext {
       throw new Error('Paused result contains more than 10000 properties.');
     }
 
+    if (remote.subtype === 'date') {
+      // The CDP description omits milliseconds. Read the time value without
+      // allowing side effects or resuming the paused frame.
+      const {result, exceptionDetails} = await this.#client!.send(
+        'Runtime.callFunctionOn',
+        {
+          objectId,
+          functionDeclaration:
+            'function () { return Date.prototype.getTime.call(this); }',
+          returnByValue: true,
+          throwOnSideEffect: true,
+        },
+      );
+      if (exceptionDetails || result.type !== 'number') {
+        throw new Error('Could not read the paused Date value.');
+      }
+      return result.unserializableValue === 'NaN'
+        ? null
+        : new Date(result.value as number).toJSON();
+    }
+
     ancestors.add(objectId);
     try {
       const properties = await this.#client!.send('Runtime.getProperties', {
@@ -776,6 +799,27 @@ export class DebuggerContext {
       });
       const output: unknown[] | Record<string, unknown> =
         remote.subtype === 'array' ? [] : {};
+      if (Array.isArray(output)) {
+        // Trailing holes have no enumerable descriptor. Count holes against
+        // the same budget as populated slots before allocating the array.
+        const length = properties.result.find(p => p.name === 'length')?.value
+          ?.value;
+        if (typeof length === 'number') {
+          if (length > budget.left) {
+            throw new Error(
+              'Paused result exceeds the 10000-item serialization limit.',
+            );
+          }
+          output.length = length;
+          const present = properties.result.filter(
+            p =>
+              p.enumerable &&
+              /^(0|[1-9]\d*)$/.test(p.name) &&
+              Number(p.name) < length,
+          ).length;
+          budget.left -= length - present;
+        }
+      }
       for (const property of properties.result) {
         if (!property.enumerable || !property.value) {
           continue;

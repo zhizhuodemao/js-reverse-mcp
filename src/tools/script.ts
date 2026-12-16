@@ -265,12 +265,26 @@ export const evaluateScript = defineTool({
       ? `(${fnString})(${JSON.stringify({localFile})})`
       : `(${fnString})()`;
 
+    // Use the native getter for its cross-realm brand check. A toStringTag
+    // can be spoofed, and instanceof fails for buffers from another frame.
+    const binaryView = `
+        let bytes;
+        if (ArrayBuffer.isView(result)) {
+          bytes = new Uint8Array(result.buffer, result.byteOffset, result.byteLength);
+        } else if (result !== null && typeof result === 'object') {
+          let isBuffer = false;
+          try {
+            Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get.call(result);
+            isBuffer = true;
+          } catch {}
+          if (isBuffer) bytes = new Uint8Array(result);
+        }`;
+
     const wrapResultAsync = () => `async () => {
       try {
         const result = await ${callExpression};
-        if (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) {
-          const buffer = result.buffer || result;
-          const bytes = new Uint8Array(buffer, result.byteOffset || 0, result.byteLength || result.length);
+        ${binaryView}
+        if (bytes) {
           if (typeof FileReader !== 'undefined' && typeof Blob !== 'undefined') {
             const blob = new Blob([bytes]);
             return await new Promise((resolve) => {
@@ -299,9 +313,8 @@ export const evaluateScript = defineTool({
         if (result instanceof Promise) {
           return result;
         }
-        if (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) {
-          const buffer = result.buffer || result;
-          const bytes = new Uint8Array(buffer, result.byteOffset || 0, result.byteLength || result.length);
+        ${binaryView}
+        if (bytes) {
           let binary = '';
           const chunkSize = 8192;
           for (let i = 0; i < bytes.length; i += chunkSize) {

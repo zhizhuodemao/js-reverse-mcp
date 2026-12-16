@@ -769,17 +769,6 @@ function getFormattedTextBody(
     );
   }
 
-  if (isJsonContentType(normalizedContentType) || looksLikeJson(text)) {
-    const compacted = compactJsonForPreview(text);
-    if (compacted) {
-      return formatPreviewWithNote(
-        `JSON body compacted for inline preview; export ${exactPart} for exact bytes.`,
-        compacted,
-        sizeLimit,
-      );
-    }
-  }
-
   if (isFormUrlEncodedContentType(normalizedContentType)) {
     return getFormUrlEncodedPreview(text, sizeLimit, exactPart);
   }
@@ -795,14 +784,6 @@ function formatPreviewWithNote(
   const prefix = `<${note}>\n`;
   const textLimit = Math.max(0, sizeLimit - prefix.length);
   return `${prefix}${getSizeLimitedString(text, textLimit)}`;
-}
-
-function compactJsonForPreview(text: string): string | undefined {
-  try {
-    return JSON.stringify(JSON.parse(text));
-  } catch {
-    return undefined;
-  }
 }
 
 function compactMarkupForPreview(text: string): string {
@@ -880,25 +861,12 @@ function isXmlContentType(contentType: string): boolean {
   );
 }
 
-function isJsonContentType(contentType: string): boolean {
-  return (
-    contentType.includes('application/json') ||
-    contentType.includes('+json') ||
-    contentType.includes('text/json')
-  );
-}
-
 function isFormUrlEncodedContentType(contentType: string): boolean {
   return contentType.includes('application/x-www-form-urlencoded');
 }
 
 function isMultipartContentType(contentType: string): boolean {
   return contentType.includes('multipart/form-data');
-}
-
-function looksLikeJson(text: string): boolean {
-  const trimmed = text.trimStart();
-  return trimmed.startsWith('{') || trimmed.startsWith('[');
 }
 
 function getUrlForList(urlString: string): string {
@@ -1344,7 +1312,7 @@ function unavailableBodySnapshot(reason: string): BodySnapshot {
 function parseQueryPayload(urlString: string): QueryPayload {
   try {
     const url = new URL(urlString);
-    const params: Record<string, string | string[]> = {};
+    const params: Record<string, string | string[]> = Object.create(null);
     const entries: Array<{name: string; value: string}> = [];
 
     for (const [name, value] of url.searchParams) {

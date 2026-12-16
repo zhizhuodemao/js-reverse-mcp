@@ -357,11 +357,15 @@ export const getScriptSource = defineTool({
         for (let i = localStart; i < localEndExclusive; i++) {
           selectedLines.push(getRawLineAt(lineIndex, i) ?? '');
         }
-        const content = selectedLines.join('\n');
+        const rawStart = lineIndex.lineStarts[localStart];
+        const rawEnd =
+          lineIndex.lineStarts[localEndExclusive - 1] +
+          selectedLines[selectedLines.length - 1].length;
+        const content = source.slice(rawStart, rawEnd);
 
         // If the selected range is too large, it's likely minified — truncate with offset metadata
         if (content.length > INLINE_SOURCE_LIMIT) {
-          const lineOffset = lineIndex.lineStarts[localStart] ?? 0;
+          const lineOffset = rawStart;
           const preview = `${content.substring(0, INLINE_SOURCE_LIMIT)}...`;
           response.appendResponseLine(
             `Selected lines ${effectiveStart}-${effectiveEnd} of script ${scriptId} exceed the inline limit (${content.length} chars > ${INLINE_SOURCE_LIMIT}). Character offset for line ${effectiveStart}: ${lineOffset}.`,
@@ -735,32 +739,49 @@ export const searchInSources = defineTool({
         return;
       }
 
-      // Filter matches
-      let filteredMatches = result.matches;
-
-      // Apply URL filter
-      if (urlFilter) {
-        const lowerFilter = urlFilter.toLowerCase();
-        filteredMatches = filteredMatches.filter(
-          m => m.url && m.url.toLowerCase().includes(lowerFilter),
-        );
-      }
-
-      // Filter out minified files (lines > 10000 chars)
-      const minifiedThreshold = 10000;
+      // CDP splits search results only at LF. Count and filter individual
+      // ECMAScript lines while keeping their offsets within the LF line.
+      const displayMatches: Array<
+        (typeof result.matches)[number] & {
+          lineOffset: number;
+          lineDelta: number;
+          split: boolean;
+        }
+      > = [];
+      const lowerFilter = urlFilter?.toLowerCase();
+      let totalMatches = 0;
       let skippedMinified = 0;
-      if (excludeMinified) {
-        const beforeCount = filteredMatches.length;
-        filteredMatches = filteredMatches.filter(m => {
-          if (m.lineContent.length > minifiedThreshold) {
-            return false;
+      for (const match of result.matches) {
+        if (lowerFilter && !match.url?.toLowerCase().includes(lowerFilter))
+          continue;
+        const index = /[\r\u2028\u2029]/.test(match.lineContent)
+          ? buildScriptLineIndex(match.lineContent)
+          : undefined;
+        for (const [lineDelta, lineOffset] of (
+          index?.lineStarts ?? [0]
+        ).entries()) {
+          const lineContent = index
+            ? getRawLineAt(index, lineDelta)!
+            : match.lineContent;
+          if (index && !lineMatcher.test(lineContent)) continue;
+          if (excludeMinified && lineContent.length > 10000) {
+            skippedMinified++;
+            continue;
           }
-          return true;
-        });
-        skippedMinified = beforeCount - filteredMatches.length;
+          totalMatches++;
+          if (displayMatches.length < maxResults) {
+            displayMatches.push({
+              ...match,
+              lineContent,
+              lineOffset,
+              lineDelta,
+              split: Boolean(index),
+            });
+          }
+        }
       }
 
-      if (filteredMatches.length === 0) {
+      if (totalMatches === 0) {
         response.appendResponseLine(
           `No matches found for "${query}" across ${searchedScripts} searched script(s).`,
         );
@@ -788,8 +809,6 @@ export const searchInSources = defineTool({
         return;
       }
 
-      const displayMatches = filteredMatches.slice(0, maxResults);
-      const totalMatches = filteredMatches.length;
       const sourceCache = new Map<
         string,
         {searchIndex: ScriptLineIndex; esIndex: ScriptLineIndex} | null
@@ -857,7 +876,12 @@ export const searchInSources = defineTool({
           indices !== null
             ? getRawLineAt(indices.searchIndex, match.lineNumber)
             : undefined;
-        let resolvedLine = searchLine ?? match.lineContent;
+        let resolvedLine = match.split
+          ? (searchLine?.slice(
+              match.lineOffset,
+              match.lineOffset + match.lineContent.length,
+            ) ?? match.lineContent)
+          : (searchLine ?? match.lineContent);
         let searchHit = findFirstMatchInLine(resolvedLine, lineMatcher);
         let usedSourceLine = searchLine !== undefined;
         if (usedSourceLine && searchHit === undefined) {
@@ -874,10 +898,11 @@ export const searchInSources = defineTool({
         const offset =
           usedSourceLine && searchHit !== undefined
             ? indices!.searchIndex.lineStarts[match.lineNumber] +
+              match.lineOffset +
               searchHit.index
             : undefined;
 
-        let esLine = match.lineNumber;
+        let esLine = match.lineNumber + match.lineDelta;
         let esColumn = searchHit?.index;
         let previewLine = resolvedLine;
         if (indices !== null && offset !== undefined) {

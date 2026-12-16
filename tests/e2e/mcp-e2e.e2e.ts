@@ -284,7 +284,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
               '<body>',
               '<script>',
               'function runInlineTarget() {',
-              '  let step = 1;',
+              '  let step = 1, __local = null;',
               '  step = 2;',
               '  step = 3;',
               '  window.targetMark = step;',
@@ -1440,6 +1440,14 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       timezoneId: 'Not/A_Real_Zone',
     });
     assert.equal(badEmu.isError, true);
+    assert.equal(badEmu.structured?.error?.code, 'INVALID_ARGUMENT');
+    const validZone = await callTool('emulate_device', {timezoneId: 'UTC'});
+    assert.equal(validZone.isError, false, validZone.text);
+    const invalidZone = await callTool('emulate_device', {
+      timezoneId: 'No/Zone',
+    });
+    assert.equal(invalidZone.structured?.error?.code, 'INVALID_ARGUMENT');
+    await callTool('emulate_device', {reset: true});
     const uaAfterBadEmu = await callTool('evaluate_script', {
       function: '() => navigator.userAgent',
     });
@@ -2476,6 +2484,19 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     )[0];
     assert.equal(frame0.location.lineNumber, 9);
     assert.match(paused1.text, /step: 3/);
+    assert.match(paused1.text, /__local: null/);
+    for (const prefix of ['', 'async ']) {
+      const result = await callTool('evaluate_script', {
+        function:
+          prefix + '() => [new Date(123), new Date(NaN), [7,,], Array(3)]',
+        frameIndex: 0,
+      });
+      assert.deepEqual(
+        result.structured?.data?.value,
+        ['1970-01-01T00:00:00.123Z', null, [7, null], [null, null, null]],
+        result.text,
+      );
+    }
 
     const stepped = await callTool('step', {direction: 'over'});
     assert.equal(stepped.isError, false, stepped.text);
@@ -2748,5 +2769,36 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
         expectedLine: 3,
       });
     }
+  });
+
+  await test('evaluate_script saves cross-realm buffers and respects DataView boundaries', async () => {
+    await callTool('navigate_page', {url: baseUrl + '/a'});
+    for (const [name, expression, expected] of [
+      ['foreign', 'new frames[0].Uint8Array([10,20,30]).buffer', [10, 20, 30]],
+      ['empty', 'new DataView(new Uint8Array([11,22,33]).buffer,1,0)', []],
+      [
+        'slice',
+        'new DataView(new Uint8Array([11,22,33]).buffer,1,2)',
+        [22, 33],
+      ],
+    ] as const) {
+      const outputFile = path.join(tmpOutDir, name + '.bin');
+      const saved = await callTool('evaluate_script', {
+        function: '()=>' + expression,
+        mainWorld: true,
+        outputFile,
+      });
+      assert.equal(
+        saved.structured?.data?.resultType,
+        'binary_file',
+        saved.text,
+      );
+      assert.deepEqual([...(await fs.readFile(outputFile))], expected);
+    }
+    const spoof = await callTool('evaluate_script', {
+      function: "()=>({[Symbol.toStringTag]:'ArrayBuffer',n:3})",
+      mainWorld: true,
+    });
+    assert.deepEqual(spoof.structured?.data?.value, {n: 3});
   });
 });

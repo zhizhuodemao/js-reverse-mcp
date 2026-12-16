@@ -198,6 +198,17 @@ export const emulateDevice = defineTool({
       );
     }
 
+    if (timezoneId !== undefined) {
+      try {
+        Intl.DateTimeFormat(undefined, {timeZone: timezoneId});
+      } catch {
+        throw new ToolError(
+          'INVALID_ARGUMENT',
+          'Invalid IANA timezoneId: ' + timezoneId,
+        );
+      }
+    }
+
     if ((width !== undefined) !== (height !== undefined)) {
       throw new ToolError(
         'INVALID_ARGUMENT',

@@ -305,9 +305,19 @@ export class WebSocketCollector {
           }
         }
       }
+    };
 
-      // Mark as open once created (CDP doesn't have a separate open event for ws)
-      wsData.connection.status = 'open';
+    const onHandshake = (
+      event: Protocol.Network.WebSocketHandshakeResponseReceivedEvent,
+    ): void => {
+      const connection = connectionMap.get(event.requestId)?.connection;
+      if (
+        connection &&
+        connection.status !== 'closed' &&
+        event.response.status === 101
+      ) {
+        connection.status = 'open';
+      }
     };
 
     const onFrameSent = (
@@ -368,6 +378,11 @@ export class WebSocketCollector {
 
     const cleanup = () => {
       removeCdpEventListener(client, 'Network.webSocketCreated', onCreated);
+      removeCdpEventListener(
+        client,
+        'Network.webSocketHandshakeResponseReceived',
+        onHandshake,
+      );
       removeCdpEventListener(client, 'Network.webSocketFrameSent', onFrameSent);
       removeCdpEventListener(
         client,
@@ -382,6 +397,11 @@ export class WebSocketCollector {
     try {
       // Attach before Network.enable so no early frame event is missed.
       addCdpEventListener(client, 'Network.webSocketCreated', onCreated);
+      addCdpEventListener(
+        client,
+        'Network.webSocketHandshakeResponseReceived',
+        onHandshake,
+      );
       addCdpEventListener(client, 'Network.webSocketFrameSent', onFrameSent);
       addCdpEventListener(
         client,
@@ -435,6 +455,12 @@ export class WebSocketCollector {
       return;
     }
 
+    if (
+      (frame.opcode === 1 || frame.opcode === 2) &&
+      owner.connection.status !== 'closed'
+    ) {
+      owner.connection.status = 'open';
+    }
     frame.index = state.nextIndex++;
     frame.payloadBytes =
       frame.opcode === 2

@@ -368,7 +368,11 @@ test('sockets opened before DOMContentLoaded stay in the current document across
 });
 
 test('wsids are monotonic across pages while getById stays page-scoped', async () => {
-  const {collector, page: pageA, session: sessionA} = createFixture({
+  const {
+    collector,
+    page: pageA,
+    session: sessionA,
+  } = createFixture({
     maxFrames: 10,
     maxBytes: 1000,
   });
@@ -395,7 +399,37 @@ test('wsids are monotonic across pages while getById stays page-scoped', async (
   const wsB = collector2.getData(pageB)[0];
   const idA = collector.getIdForResource(wsA);
   const idB = collector2.getIdForResource(wsB);
-  assert.ok(idB > idA, `Expected monotonic wsid across pages (${idB} > ${idA})`);
+  assert.ok(
+    idB > idA,
+    `Expected monotonic wsid across pages (${idB} > ${idA})`,
+  );
   assert.equal(collector.getById(pageA, idA), wsA);
   assert.throws(() => collector2.getById(pageB, idA), {code: 'NOT_FOUND'});
+});
+
+test('WebSocket opens on 101 or a data frame and ignores late events after close', async () => {
+  const {collector, page, session} = createFixture({
+    maxFrames: 3,
+    maxBytes: 100,
+  });
+  await collector.addPage(page);
+  createConnection(session);
+  const status = () => collector.getData(page).at(-1)?.connection.status;
+  const handshake = (code: number) =>
+    session.emit('Network.webSocketHandshakeResponseReceived', {
+      requestId: 'ws-1',
+      response: {status: code},
+    });
+  assert.equal(status(), 'connecting');
+  handshake(403);
+  assert.equal(status(), 'connecting');
+  handshake(101);
+  assert.equal(status(), 'open');
+  session.emit('Network.webSocketClosed', {requestId: 'ws-1', timestamp: 1});
+  handshake(101);
+  emitFrame(session, 'late');
+  assert.equal(status(), 'closed');
+  createConnection(session);
+  emitFrame(session, 'first');
+  assert.equal(status(), 'open');
 });

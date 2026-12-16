@@ -549,3 +549,56 @@ test('get_script_source reports accurate out-of-range error when only endLine is
       !error.message.includes('startLine (100)'),
   );
 });
+
+test('search expands matching ECMAScript lines before minified filtering and source reads preserve separators', async () => {
+  const block = 'mark1\rmark2\u2028mark3\u2029' + 'x'.repeat(10001) + 'mark4';
+  const source = 'first\r\n' + block;
+  const ctx = {
+    debuggerContext: {
+      isEnabled: () => true,
+      getScriptSource: async () => ({scriptSource: source}),
+      searchInScripts: async () => ({
+        searchedScripts: 1,
+        failedScripts: 0,
+        matches: [{scriptId: '1', lineNumber: 1, lineContent: block}],
+      }),
+    },
+  } as never;
+  const result: Record<string, unknown> = {};
+  const response = {
+    appendResponseLine: () => undefined,
+    setStructuredContent: (v: Record<string, unknown>) =>
+      Object.assign(result, v),
+  } as never;
+  await searchInSources.handler(
+    {
+      params: zod
+        .object(searchInSources.schema)
+        .parse({query: 'mark', excludeMinified: true, maxResults: 2}),
+    },
+    response,
+    ctx,
+  );
+  assert.equal(result.totalMatches, 3);
+  assert.equal(result.skippedMinified, 1);
+  assert.deepEqual(
+    (result.matches as Array<{lineNumber: number; offset: number}>).map(m => [
+      m.lineNumber,
+      m.offset,
+    ]),
+    [
+      [2, 7],
+      [3, 13],
+    ],
+  );
+  await getScriptSource.handler(
+    {
+      params: zod
+        .object(getScriptSource.schema)
+        .parse({scriptId: '1', startLine: 1, endLine: 4}),
+    },
+    response,
+    ctx,
+  );
+  assert.equal(result.source, 'first\r\nmark1\rmark2\u2028mark3');
+});

@@ -107,25 +107,11 @@ function formatPayload(
     return `<binary: ${payloadBytes} bytes>${truncated ? ' (base64 preview truncated)' : ''}\n${displayPayload}`;
   }
 
-  // Text data - try to format as JSON if possible
-  let formattedPayload = payload;
-  let prefix = '';
-
-  try {
-    const parsed = JSON.parse(payload);
-    formattedPayload = JSON.stringify(parsed);
-    if (formattedPayload.length < payload.length) {
-      prefix = '<JSON payload compacted for inline preview>\n';
-    }
-  } catch {
-    // Not JSON, use raw payload
+  // Preserve numeric literals, duplicate keys and original JSON escapes.
+  if (payload.length > sizeLimit) {
+    return `${payload.slice(0, sizeLimit)}... <truncated ${payload.length - sizeLimit} chars>`;
   }
-
-  if (formattedPayload.length > sizeLimit) {
-    return `${prefix}${formattedPayload.slice(0, sizeLimit)}... <truncated ${formattedPayload.length - sizeLimit} chars>`;
-  }
-
-  return `${prefix}${formattedPayload}`;
+  return payload;
 }
 
 /**
