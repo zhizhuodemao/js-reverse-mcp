@@ -376,20 +376,14 @@ test('wsids are monotonic across pages while getById stays page-scoped', async (
     maxFrames: 10,
     maxBytes: 1000,
   });
-  const {page: pageB, session: sessionB} = createFixture({
+  const {
+    collector: collector2,
+    page: pageB,
+    session: sessionB,
+  } = createFixture({
     maxFrames: 10,
     maxBytes: 1000,
   });
-  const collector2 = new WebSocketCollector(
-    {
-      pages: () => [pageB],
-      on: () => undefined,
-      off: () => undefined,
-    } as unknown as BrowserContext,
-    {
-      getSession: async () => sessionB as never,
-    } as unknown as CdpSessionProvider,
-  );
   await collector.addPage(pageA);
   await collector2.addPage(pageB);
   createConnection(sessionA);

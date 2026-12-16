@@ -10,13 +10,10 @@ import {test} from 'node:test';
 import {
   exportNetworkRequestPart,
   getFormattedHeaderEntries,
-  getFormattedResponseBody,
   getFormattedSetCookieEntries,
-  getNetworkRequestExportHints,
   getSetCookieFlowValues,
-  getShortDescriptionForRequestAsync,
-  getStatusFromRequestAsync,
   headersContainSensitiveValues,
+  readResponseBodyPreview,
 } from '../../src/domains/network/networkCodec.js';
 import {responseBodyCacheSymbol} from '../../src/PageCollector.js';
 import type {CachedResponseBody} from '../../src/PageCollector.js';
@@ -88,46 +85,6 @@ test('extracts target Set-Cookie flow values from response headers only', async 
   assert.deepEqual(await getSetCookieFlowValues(request, 'theme'), []);
 });
 
-test('formats pending request list entries without waiting for a response', async () => {
-  const request = createPendingRequest();
-
-  assert.equal(
-    await getShortDescriptionForRequestAsync(
-      request,
-      7,
-      false,
-      true,
-      '',
-      false,
-    ),
-    'reqid=7 [time unavailable, pending] [xhr] POST https://example.test/api?a=1 [pending: waiting for response]',
-  );
-  assert.equal(
-    await getShortDescriptionForRequestAsync(request, 7, false, true, '', true),
-    'reqid=7 [time unavailable, pending] [xhr] POST https://example.test/api?a=1 [pending: execution paused; resume before reading response data]',
-  );
-});
-
-test('formats pending request status accurately for running vs paused debugger', async () => {
-  const request = createPendingRequest();
-
-  assert.equal(
-    await getStatusFromRequestAsync(request, false),
-    '[pending: waiting for response]',
-  );
-  assert.equal(
-    await getStatusFromRequestAsync(request, true),
-    '[pending: execution paused; resume before reading response data]',
-  );
-
-  const runningHints = await getNetworkRequestExportHints(request, 7, false);
-  assert.ok(runningHints.some(hint => /Retry later/.test(hint)));
-  assert.ok(!runningHints.some(hint => /pause_or_resume/.test(hint)));
-
-  const pausedHints = await getNetworkRequestExportHints(request, 7, true);
-  assert.ok(pausedHints.some(hint => /pause_or_resume/.test(hint)));
-});
-
 test('rejects pending response exports with retryable PRECONDITION_FAILED', async () => {
   const request = createPendingRequest();
 
@@ -152,21 +109,6 @@ test('rejects pending response exports with retryable PRECONDITION_FAILED', asyn
   }
 });
 
-test('rejects an unknown outputPart instead of returning undefined', async () => {
-  // Guards against the "Cannot read properties of undefined (reading 'data')"
-  // failure when outputPart arrives undefined and the switch falls through.
-  const request = createPendingRequest();
-
-  await assert.rejects(
-    () =>
-      exportNetworkRequestPart(
-        request,
-        'bogus' as Parameters<typeof exportNetworkRequestPart>[1],
-      ),
-    /Unknown outputPart/,
-  );
-});
-
 test('allows pending request-side exports', async () => {
   const request = createPendingRequest();
 
@@ -186,8 +128,7 @@ test('reads the eagerly cached body after the live body was evicted', async () =
     cache: {ok: true, buffer: Buffer.from('{"token":"abc"}')},
   });
 
-  const out = await getFormattedResponseBody(response);
-  assert.ok(out);
+  const {text: out} = await readResponseBodyPreview(response);
   assert.match(out, /"token":"abc"/);
 });
 
@@ -195,7 +136,7 @@ test('reports body eviction when neither cache nor live body is available', asyn
   const response = createFinishedResponse({bodyThrows: true});
 
   assert.equal(
-    await getFormattedResponseBody(response),
+    (await readResponseBodyPreview(response)).text,
     '<not available anymore — body evicted after navigation>',
   );
 });
@@ -206,8 +147,7 @@ test('explains skipped-cache fallback when the body was too large to cache', asy
     cache: {ok: 'skipped', reason: 'body 9000000 bytes exceeds cache limit'},
   });
 
-  const out = await getFormattedResponseBody(response);
-  assert.ok(out);
+  const {text: out} = await readResponseBodyPreview(response);
   assert.match(out, /not cached/);
   assert.match(out, /save_network_request/);
 });
@@ -218,8 +158,7 @@ test('falls back to a live body fetch when nothing was cached', async () => {
     contentType: 'text/plain',
   });
 
-  const out = await getFormattedResponseBody(response);
-  assert.ok(out);
+  const {text: out} = await readResponseBodyPreview(response);
   assert.match(out, /hello world/);
 });
 
@@ -326,10 +265,12 @@ function createCookieRequest(opts: {
 
 test('inline budgets count UTF-8 bytes, including separators, labels and truncation markers', async () => {
   const exact = '😀'.repeat(1024);
-  const body = (text: string, contentType = 'text/plain') =>
-    getFormattedResponseBody(
-      createFinishedResponse({bodyBuffer: Buffer.from(text), contentType}),
-    );
+  const body = async (text: string, contentType = 'text/plain') =>
+    (
+      await readResponseBodyPreview(
+        createFinishedResponse({bodyBuffer: Buffer.from(text), contentType}),
+      )
+    ).text;
   assert.equal(await body(exact), exact);
   for (const preview of [
     await body(exact + '!'),

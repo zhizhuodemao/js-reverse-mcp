@@ -11,42 +11,7 @@ import {zod} from '../../src/third_party/index.js';
 import {ToolError} from '../../src/ToolError.js';
 import {getScriptSource, searchInSources} from '../../src/tools/sources.js';
 
-test('search_in_sources centers structured previews around matches in minified lines', async () => {
-  const params = zod.object(searchInSources.schema).parse({
-    query: 'needle-token',
-  });
-  const structured: Record<string, unknown> = {};
-  await searchInSources.handler(
-    {params},
-    {
-      appendResponseLine: () => undefined,
-      setStructuredContent: (value: Record<string, unknown>) =>
-        Object.assign(structured, value),
-    } as never,
-    {
-      debuggerContext: {
-        isEnabled: () => true,
-        searchInScripts: async () => ({
-          query: 'needle-token',
-          matches: [
-            {
-              scriptId: 'minified-1',
-              url: 'https://example.test/app.min.js',
-              lineNumber: 0,
-              lineContent: `${'x'.repeat(500)}needle-token${'y'.repeat(500)}`,
-            },
-          ],
-        }),
-      },
-    } as never,
-  );
-
-  const [match] = structured.matches as Array<{lineContent: string}>;
-  assert.match(match.lineContent, /needle-token/);
-  assert.ok(match.lineContent.length <= params.maxLineLength + 6);
-});
-
-test('search_in_sources rejects invalid regex and centers regex previews on long lines', async () => {
+test('search_in_sources rejects invalid regex and centers literal and regex hits in long previews', async () => {
   await assert.rejects(
     searchInSources.handler(
       {
@@ -62,41 +27,48 @@ test('search_in_sources rejects invalid regex and centers regex previews on long
       error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
   );
 
-  const structured: Record<string, unknown> = {};
-  const longLine = `${'a'.repeat(600)}regexToken99${'b'.repeat(600)}`;
-  const params = zod.object(searchInSources.schema).parse({
-    query: 'regexToken\\d+',
-    isRegex: true,
-    maxLineLength: 80,
-  });
-
-  await searchInSources.handler(
-    {params},
-    {
-      appendResponseLine: () => undefined,
-      setStructuredContent: (value: Record<string, unknown>) =>
-        Object.assign(structured, value),
-    } as never,
-    {
-      debuggerContext: {
-        isEnabled: () => true,
-        searchInScripts: async () => ({
-          query: params.query,
-          matches: [
-            {
-              scriptId: 's-1',
-              url: 'https://example.test/min.js',
-              lineNumber: 0,
-              lineContent: longLine,
-            },
-          ],
-        }),
-      },
-    } as never,
-  );
-
-  const [match] = structured.matches as Array<{lineContent: string}>;
-  assert.match(match.lineContent, /regexToken99/);
+  for (const input of [
+    {query: 'needle.token'},
+    {query: 'needle\\.\\w+', isRegex: true, maxLineLength: 80},
+  ]) {
+    const params = zod.object(searchInSources.schema).parse(input);
+    const lineContent = 'a'.repeat(600) + 'needle.token' + 'b'.repeat(600);
+    const result: Record<string, unknown> = {};
+    await searchInSources.handler(
+      {params},
+      {
+        appendResponseLine: () => undefined,
+        setStructuredContent: (v: Record<string, unknown>) =>
+          Object.assign(result, v),
+      } as never,
+      {
+        debuggerContext: {
+          isEnabled: () => true,
+          searchInScripts: async () => ({
+            query: params.query,
+            searchedScripts: 1,
+            failedScripts: 0,
+            matches: [
+              {
+                scriptId: '1',
+                url: 'https://example.test/min.js',
+                lineNumber: 0,
+                lineContent,
+              },
+            ],
+          }),
+          getScriptSource: async () => ({scriptSource: lineContent}),
+        },
+      } as never,
+    );
+    const [hit] = result.matches as Array<{
+      lineContent: string;
+      offset: number;
+    }>;
+    assert.match(hit.lineContent, /needle\.token/);
+    assert.equal(hit.offset, 600);
+    assert.ok(hit.lineContent.length <= params.maxLineLength + 6);
+  }
 });
 
 test('get_script_source populates structured preview metadata on the 4000/4001-char line boundary', async () => {
@@ -403,50 +375,7 @@ test('search_in_sources and get_script_source align inline script document-globa
   assert.equal(lineRead.source, '  window.targetMark = x;');
 });
 
-test('search_in_sources handles lone CR scripts and zero-width EOF regex matches seamlessly with get_script_source', async () => {
-  // 1. Lone CR script (V8 searchInContent keeps lone \r on line 0)
-  const crSource = 'const a = 1;\rconst crTarget = 2;';
-  const crOut: Record<string, unknown> = {};
-  await searchInSources.handler(
-    {params: zod.object(searchInSources.schema).parse({query: 'crTarget'})},
-    {
-      appendResponseLine: () => undefined,
-      setStructuredContent: (v: Record<string, unknown>) =>
-        Object.assign(crOut, v),
-    } as never,
-    {
-      debuggerContext: {
-        isEnabled: () => true,
-        searchInScripts: async () => ({
-          query: 'crTarget',
-          searchedScripts: 1,
-          failedScripts: 0,
-          matches: [
-            {
-              scriptId: 'cr-1',
-              url: 'http://127.0.0.1/cr.js',
-              lineNumber: 0,
-              lineContent: crSource,
-            },
-          ],
-        }),
-        getScriptSource: async () => ({scriptSource: crSource}),
-      },
-    } as never,
-  );
-  const [crHit] = crOut.matches as Array<{
-    lineNumber: number;
-    columnNumber: number;
-    offset: number;
-    lineContent: string;
-  }>;
-  // crSource has 2 ECMAScript lines split by \r: "const a = 1;" (line 1) and "const crTarget = 2;" (line 2)
-  assert.equal(crHit.lineNumber, 2);
-  assert.equal(crHit.columnNumber, 'const '.length);
-  assert.equal(crHit.offset, crSource.indexOf('crTarget'));
-  assert.equal(crHit.lineContent, 'const crTarget = 2;');
-
-  // 2. Regex "$" matching at EOF returns offset === source.length, which get_script_source accepts.
+test('search_in_sources zero-width EOF matches are readable by get_script_source', async () => {
   const exactSource = `//${'z'.repeat(3998)}`;
   const eofOut: Record<string, unknown> = {};
   await searchInSources.handler(

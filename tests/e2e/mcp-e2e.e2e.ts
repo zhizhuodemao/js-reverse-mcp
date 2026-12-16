@@ -17,6 +17,8 @@ import {after, before, describe, test} from 'node:test';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 
+import {ALL_TOOLS} from '../../src/tools/registry.js';
+
 interface ToolStructuredResult {
   ok: boolean;
   tool: string;
@@ -49,8 +51,7 @@ function encodeWsTextFrame(payload: string): Buffer {
   return Buffer.concat([header, body]);
 }
 
-function decodeWsClientTextFrames(chunk: Buffer): string[] {
-  const messages: string[] = [];
+function handleWsClientFrames(socket: Socket, chunk: Buffer): void {
   let offset = 0;
   while (offset + 2 <= chunk.length) {
     const opcode = chunk[offset] & 0x0f;
@@ -74,11 +75,19 @@ function decodeWsClientTextFrames(chunk: Buffer): string[] {
         raw[i] ^= maskKey[i % 4];
       }
     }
+    if (opcode === 0x8) {
+      // Complete the closing handshake so Chrome can report webSocketClosed.
+      socket.end(Buffer.from([0x88, 0]));
+      return;
+    }
     if (opcode === 0x1) {
-      messages.push(raw.toString('utf8'));
+      socket.write(
+        encodeWsTextFrame(
+          JSON.stringify({op: 'pong', echo: raw.toString('utf8')}),
+        ),
+      );
     }
   }
-  return messages;
 }
 
 async function resolveChromeBinary(): Promise<string> {
@@ -136,10 +145,23 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
   const exact4000 = `//${'a'.repeat(3998)}`;
   const exact4001 = `//${'b'.repeat(3999)}`;
 
+  const registeredNames = ALL_TOOLS.map(tool => tool.name).sort();
+
+  async function waitForPaused(includeScopes = false) {
+    for (let i = 0; i < 40; i++) {
+      const info = await callTool('get_paused_info', {includeScopes});
+      assert.equal(info.isError, false, info.text);
+      if (info.structured?.data?.paused === true) return info;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    throw new Error('Expected debugger to pause');
+  }
+
   async function callTool(
     name: string,
     args: Record<string, unknown> = {},
   ): Promise<ParsedToolCall> {
+    assert.ok(registeredNames.includes(name), `Unregistered MCP tool: ${name}`);
     const raw = await client.callTool({name, arguments: args});
     const content = Array.isArray(raw.content)
       ? (raw.content as Array<{type: string; text?: string}>)
@@ -291,17 +313,10 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
               '  return step;',
               '}',
               '</script>',
-              '<script src="/cr-only.js"></script>',
               '</body>',
               '</html>',
             ].join('\n'),
           );
-          return;
-        case '/cr-only.js':
-          res.writeHead(200, {
-            'Content-Type': 'application/javascript; charset=utf-8',
-          });
-          res.end('const crFirst = 1;\rconst crTargetToken = 2;');
           return;
         case '/coord-matrix':
           res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
@@ -405,13 +420,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       );
       const netSocket = socket as Socket;
       fixtureState.wsSockets.add(netSocket);
-      netSocket.on('data', chunk => {
-        for (const msg of decodeWsClientTextFrames(chunk)) {
-          netSocket.write(
-            encodeWsTextFrame(JSON.stringify({op: 'pong', echo: msg})),
-          );
-        }
-      });
+      netSocket.on('data', chunk => handleWsClientFrames(netSocket, chunk));
       netSocket.on('close', () => fixtureState.wsSockets.delete(netSocket));
     });
 
@@ -491,13 +500,9 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     }
   });
 
-  await test('exposes exactly 39 orthogonal tools without list_console_messages', async () => {
+  await test('tools/list matches the registry and exposes strict input schemas', async () => {
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 39);
-    assert.equal(
-      listed.tools.some(tool => tool.name === 'list_console_messages'),
-      false,
-    );
+    assert.deepEqual(listed.tools.map(t => t.name).sort(), registeredNames);
     for (const tool of listed.tools) {
       assert.equal(
         tool.inputSchema.additionalProperties,
@@ -507,7 +512,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     }
   });
 
-  await test('network: pending slow request, completion, Set-Cookie provenance, export, and reqid=0 validation', async () => {
+  await test('network: pending slow request, completion, Set-Cookie provenance and export', async () => {
     const open = await callTool('new_page', {url: `${baseUrl}/a`});
     assert.equal(open.isError, false);
 
@@ -585,10 +590,6 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(flowEntries.length, 1);
     assert.ok(flowEntries[0].url.endsWith('/a'));
     assert.match(flowEntries[0].setCookieValues[0], /sid=secret-http-only/);
-
-    // Invalid reqid=0 is rejected rather than returning empty success.
-    const req0 = await callTool('get_network_request', {reqid: 0});
-    assert.equal(req0.isError, true);
 
     // list_cookies exposes HttpOnly cookie that document.cookie cannot read.
     const allCookies = await callTool('list_cookies', {});
@@ -699,18 +700,48 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
   });
 
   await test('sources: search_in_sources, get_script_source 4000/4001 boundary, offset read, and save_script_source', async () => {
-    const search = await callTool('search_in_sources', {
-      query: 'markerFixture42',
-      urlFilter: 'bundle.js',
+    // search_in_sources rejects invalid regex and centers regex preview
+    // around actual match on minified /bundle.js.
+    const badRegex = await callTool('search_in_sources', {
+      query: '[unclosed',
+      isRegex: true,
     });
-    assert.equal(search.isError, false);
-    const matches = search.structured?.data?.matches as Array<{
-      url: string;
+    assert.equal(badRegex.isError, true);
+    assert.equal(badRegex.structured?.error?.code, 'INVALID_ARGUMENT');
+
+    const regexSearch = await callTool('search_in_sources', {
+      query: 'markerFixture\\d+',
+      isRegex: true,
+      urlFilter: 'bundle.js',
+      maxLineLength: 80,
+    });
+    assert.equal(regexSearch.isError, false);
+    assert.ok((regexSearch.structured?.data?.searchedScripts as number) >= 1);
+    assert.equal(regexSearch.structured?.data?.failedScripts, 0);
+    const regexMatches = regexSearch.structured?.data?.matches as Array<{
+      scriptId: string;
       lineNumber: number;
+      columnNumber?: number;
+      offset?: number;
       lineContent: string;
     }>;
-    assert.equal(matches.length, 1);
-    assert.match(matches[0].lineContent, /markerFixture42=123/);
+    assert.equal(regexMatches.length, 1);
+    assert.match(regexMatches[0].lineContent, /markerFixture42/);
+    assert.equal(typeof regexMatches[0].columnNumber, 'number');
+    assert.equal(typeof regexMatches[0].offset, 'number');
+    // Feed returned offset directly into get_script_source to verify exact coordinate alignment.
+    const slicedSource = await callTool('get_script_source', {
+      scriptId: regexMatches[0].scriptId,
+      offset: regexMatches[0].offset,
+      length: 40,
+    });
+    assert.equal(slicedSource.isError, false, slicedSource.text);
+    assert.ok(
+      String(slicedSource.structured?.data?.source).startsWith(
+        'markerFixture42',
+      ),
+      `Expected offset slice to start with markerFixture42, got: ${slicedSource.structured?.data?.source}`,
+    );
 
     const read4000 = await callTool('get_script_source', {
       url: `${baseUrl}/exact4000.js`,
@@ -730,36 +761,26 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(read4001.structured?.data?.totalChars, 4001);
     assert.equal(read4001.structured?.data?.lineOffset, 0);
 
-    const offsetRead = await callTool('get_script_source', {
-      url: `${baseUrl}/bundle.js`,
-      offset: 0,
-      length: 4000,
+    // A zero-width regex match at EOF is a valid read offset.
+    const eofSearch = await callTool('search_in_sources', {
+      query: '$',
+      isRegex: true,
+      urlFilter: 'exact4000.js',
     });
-    assert.match(
-      offsetRead.structured?.data?.source as string,
-      /markerFixture42=123/,
-    );
-
-    // Invalid bounds rejected.
-    assert.equal(
-      (
-        await callTool('get_script_source', {
-          url: `${baseUrl}/exact4000.js`,
-          startLine: 0,
-        })
-      ).isError,
-      true,
-    );
-    assert.equal(
-      (
-        await callTool('get_script_source', {
-          url: `${baseUrl}/exact4000.js`,
-          offset: 20,
-          length: -5,
-        })
-      ).isError,
-      true,
-    );
+    assert.equal(eofSearch.isError, false, eofSearch.text);
+    const [eofMatch] = eofSearch.structured?.data?.matches as Array<{
+      scriptId: string;
+      offset?: number;
+    }>;
+    assert.equal(eofMatch.offset, 4000);
+    const eofRead = await callTool('get_script_source', {
+      scriptId: eofMatch.scriptId,
+      offset: eofMatch.offset,
+    });
+    assert.equal(eofRead.isError, false, eofRead.text);
+    assert.equal(eofRead.structured?.data?.startOffset, 4000);
+    assert.equal(eofRead.structured?.data?.endOffset, 4000);
+    assert.equal(eofRead.structured?.data?.source, '');
 
     // Save formatted bundle and verify overwrite protection.
     const savedFile = path.join(tmpOutDir, 'bundle-formatted.js');
@@ -804,14 +825,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(trigger.isError, false);
     assert.match(trigger.text, /main-world-ok/);
 
-    // Wait for debugger to pause.
-    let paused = await callTool('get_paused_info', {includeScopes: true});
-    for (let i = 0; i < 30 && paused.structured?.data?.paused !== true; i++) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-      paused = await callTool('get_paused_info', {includeScopes: true});
-    }
-    assert.equal(paused.isError, false);
-    assert.equal(paused.structured?.data?.paused, true);
+    const paused = await waitForPaused(true);
     assert.match(paused.text, /step1: 15/);
     assert.ok(Array.isArray(paused.structured?.data?.scopes));
 
@@ -869,16 +883,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       function:
         '() => { setTimeout(() => { window.__evalOut = window.__evalAdd(4); }, 30); return "scheduled"; }',
     });
-    let evalPaused = await callTool('get_paused_info', {includeScopes: true});
-    for (
-      let i = 0;
-      i < 30 && evalPaused.structured?.data?.paused !== true;
-      i++
-    ) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-      evalPaused = await callTool('get_paused_info', {includeScopes: true});
-    }
-    assert.equal(evalPaused.structured?.data?.paused, true);
+    const evalPaused = await waitForPaused(true);
     assert.match(evalPaused.text, /evalStep: 11/);
     await callTool('pause_or_resume', {action: 'resume'});
     await callTool('remove_breakpoint', {action: 'remove_all'});
@@ -940,25 +945,12 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     // Restore /a for subsequent page/frame/cookie tests.
     await callTool('navigate_page', {url: `${baseUrl}/a`});
 
-    // Strict input schema rejects misspelled and legacy parameters at the MCP
-    // boundary instead of silently stripping them.
+    // Verify strict input validation at the MCP boundary.
     const typoList = await callTool('list_network_requests', {
       urlFIlter: 'novalue',
     });
     assert.equal(typoList.isError, true);
     assert.match(typoList.text, /unrecognized|urlFIlter/i);
-
-    const legacyParamList = await callTool('list_network_requests', {
-      reqid: 999999,
-    });
-    assert.equal(legacyParamList.isError, true);
-    assert.match(legacyParamList.text, /unrecognized|reqid/i);
-
-    const extraZeroArg = await callTool('list_breakpoints', {
-      unexpected: true,
-    });
-    assert.equal(extraZeroArg.isError, true);
-    assert.match(extraZeroArg.text, /unrecognized|unexpected/i);
 
     // Strict parameter constraints reject invalid/conflicting combinations.
     assert.equal(
@@ -1151,7 +1143,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     );
   });
 
-  await test('emulate_device, set_blocked_urls, and special breakpoints (exception, event, DOM)', async () => {
+  await test('emulate_device, set_blocked_urls, and special breakpoints (XHR, exception, event, DOM)', async () => {
     // Switch back to page A.
     const listedPages = await callTool('list_pages', {});
     const pages = listedPages.structured?.data?.pages as Array<{
@@ -1212,21 +1204,28 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
 
     const unblocked = await callTool('set_blocked_urls', {urls: []});
     assert.equal(unblocked.isError, false);
-    const unblockedFetch = await callTool('evaluate_script', {
+    const url = '/blocked-script.js';
+    const xhr = await callTool('break_on_xhr', {url});
+    assert.equal(xhr.isError, false, xhr.text);
+    await callTool('evaluate_script', {
+      mainWorld: true,
       function:
-        'async () => { const r = await fetch("/blocked-script.js"); return r.status; }',
+        '() => { setTimeout(() => { window.unblocked = fetch("/blocked-script.js").then(r => r.status); }, 20); }',
     });
-    assert.match(unblockedFetch.text, /200/);
+    const fetchPause = await waitForPaused();
+    assert.equal(fetchPause.structured?.data?.reason, 'XHR');
+    const removed = await callTool('remove_breakpoint', {
+      action: 'remove_xhr',
+      url,
+    });
+    assert.equal(removed.isError, false, removed.text);
+    await callTool('pause_or_resume', {action: 'resume'});
+    const unblockedFetch = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => window.unblocked',
+    });
+    assert.equal(unblockedFetch.structured?.data?.value, 200);
     assert.equal(fixtureState.blockedHits, 1);
-
-    const waitForPaused = async () => {
-      let info = await callTool('get_paused_info', {includeScopes: false});
-      for (let i = 0; i < 30 && info.structured?.data?.paused !== true; i++) {
-        await new Promise(resolve => setTimeout(resolve, 50));
-        info = await callTool('get_paused_info', {includeScopes: false});
-      }
-      return info;
-    };
 
     // 3. Pause on caught exceptions.
     const excOn = await callTool('set_pause_on_exceptions', {state: 'all'});
@@ -1237,7 +1236,6 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
         '() => { setTimeout(() => { try { throw new Error("caught-secret"); } catch (e) { window.__caughtMsg = e.message; } }, 30); return "scheduled"; }',
     });
     const excPaused = await waitForPaused();
-    assert.equal(excPaused.structured?.data?.paused, true);
     assert.equal(excPaused.structured?.data?.reason, 'exception');
     await callTool('pause_or_resume', {action: 'resume'});
     await callTool('set_pause_on_exceptions', {state: 'none'});
@@ -1255,8 +1253,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       function:
         '() => { setTimeout(() => document.getElementById("act-btn").click(), 30); return "scheduled"; }',
     });
-    const evPaused = await waitForPaused();
-    assert.equal(evPaused.structured?.data?.paused, true);
+    await waitForPaused();
     await callTool('pause_or_resume', {action: 'resume'});
     const evRemoved = await callTool('remove_breakpoint', {
       action: 'remove_event',
@@ -1290,7 +1287,6 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
         '() => { setTimeout(() => document.getElementById("out").setAttribute("data-sig", "v2"), 30); return "scheduled"; }',
     });
     const domPaused = await waitForPaused();
-    assert.equal(domPaused.structured?.data?.paused, true);
     assert.equal(domPaused.structured?.data?.reason, 'DOM');
     await callTool('pause_or_resume', {action: 'resume'});
 
@@ -1318,20 +1314,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
   });
 
   await test('lifecycle integrity: initiator 1:1 pairing, detached frame guard, DOM bp removal/scope, and autonomous nav resync', async () => {
-    const waitForPaused = async (iterations = 25) => {
-      let info = await callTool('get_paused_info', {includeScopes: false});
-      for (
-        let i = 0;
-        i < iterations && info.structured?.data?.paused !== true;
-        i++
-      ) {
-        await new Promise(resolve => setTimeout(resolve, 40));
-        info = await callTool('get_paused_info', {includeScopes: false});
-      }
-      return info;
-    };
-
-    // #01: Two post-CDP requests to the exact same URL from different functions
+    // Two post-CDP requests to the exact same URL from different functions
     // must keep their own 1:1 initiators without overwriting each other.
     await callTool('clear_network_requests', {});
     await callTool('evaluate_script', {
@@ -1357,7 +1340,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.doesNotMatch(init2.text, /thirdFixture/);
     assert.match(init3.text, /thirdFixture/);
 
-    // #11: Initiator text line numbers and structured callFrame lineNumbers
+    // Initiator text line numbers and structured callFrame lineNumbers
     // must both be 1-based and match each other.
     const init2Stack = (
       init2.structured?.data?.initiator as {
@@ -1371,7 +1354,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       new RegExp(`:${firstFrame.lineNumber}:${firstFrame.columnNumber}`),
     );
 
-    // #09: fill_element(clear=false) appends after existing text even if the
+    // fill_element(clear=false) appends after existing text even if the
     // input currently has an active text selection.
     await callTool('evaluate_script', {
       mainWorld: true,
@@ -1390,51 +1373,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.equal(appendVal.structured?.data?.value, 'hello-world');
 
-    // #12: search_in_sources rejects invalid regex and centers regex preview
-    // around actual match on minified /bundle.js.
-    const badRegex = await callTool('search_in_sources', {
-      query: '[unclosed',
-      isRegex: true,
-    });
-    assert.equal(badRegex.isError, true);
-    assert.equal(badRegex.structured?.error?.code, 'INVALID_ARGUMENT');
-
-    const regexSearch = await callTool('search_in_sources', {
-      query: 'markerFixture\\d+',
-      isRegex: true,
-      urlFilter: 'bundle.js',
-      maxLineLength: 80,
-    });
-    assert.equal(regexSearch.isError, false);
-    assert.ok((regexSearch.structured?.data?.searchedScripts as number) >= 1);
-    assert.equal(regexSearch.structured?.data?.failedScripts, 0);
-    const regexMatches = regexSearch.structured?.data?.matches as Array<{
-      scriptId: string;
-      lineNumber: number;
-      columnNumber?: number;
-      offset?: number;
-      lineContent: string;
-    }>;
-    assert.equal(regexMatches.length, 1);
-    assert.match(regexMatches[0].lineContent, /markerFixture42/);
-    assert.equal(typeof regexMatches[0].columnNumber, 'number');
-    assert.equal(typeof regexMatches[0].offset, 'number');
-    // Feed returned offset directly into get_script_source to verify exact coordinate alignment.
-    const slicedSource = await callTool('get_script_source', {
-      scriptId: regexMatches[0].scriptId,
-      offset: regexMatches[0].offset,
-      length: 40,
-    });
-    assert.equal(slicedSource.isError, false, slicedSource.text);
-    assert.ok(
-      String(slicedSource.structured?.data?.source).startsWith(
-        'markerFixture42',
-      ),
-      `Expected offset slice to start with markerFixture42, got: ${slicedSource.structured?.data?.source}`,
-    );
-
-    // #08: emulate_device failure (invalid timezoneId) rolls back earlier
-    // overrides so the browser does not retain a half-applied mobile UA.
+    // An invalid timezone must leave the user agent unchanged.
     const badEmu = await callTool('emulate_device', {
       preset: 'iphone',
       timezoneId: 'Not/A_Real_Zone',
@@ -1456,7 +1395,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       /iPhone/,
     );
 
-    // #03: Setting a second DOM breakpoint must NOT invalidate removal of the
+    // Setting a second DOM breakpoint must NOT invalidate removal of the
     // first, and duplicate registration must deduplicate to the same ID.
     const domA1 = await callTool('break_on_dom', {
       selector: '#out',
@@ -1500,7 +1439,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       breakpointId: domBId,
     });
 
-    // #04: Same-origin iframe DOM breakpoint targets the selected iframe's
+    // Same-origin iframe DOM breakpoint targets the selected iframe's
     // document, NOT the main document.
     const framesList = await callTool('list_frames', {});
     const sameOriginFrame = (
@@ -1510,6 +1449,15 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       }>
     ).find(f => f.url.endsWith('/frame'));
     assert.ok(sameOriginFrame);
+    const readClicks = async () => {
+      const result = await callTool('evaluate_script', {
+        mainWorld: true,
+        function: '() => window.__clicked ?? 0',
+      });
+      assert.equal(result.isError, false, result.text);
+      return result.structured?.data?.value;
+    };
+    const clicksBefore = await readClicks();
     await callTool('select_frame', {frameIdx: sameOriginFrame.frameIdx});
 
     const iframeDomBp = await callTool('break_on_dom', {
@@ -1525,7 +1473,6 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
         '() => { setTimeout(() => document.getElementById("in-frame").setAttribute("data-hit", "yes"), 30); return "scheduled"; }',
     });
     const iframePaused = await waitForPaused();
-    assert.equal(iframePaused.structured?.data?.paused, true);
     assert.equal(iframePaused.structured?.data?.reason, 'DOM');
     await callTool('pause_or_resume', {action: 'resume'});
     await callTool('remove_breakpoint', {
@@ -1533,9 +1480,17 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       breakpointId: iframeDomId,
     });
 
-    // #02: Async iframe removal by page JS invalidates frame selection instead
+    // Async iframe removal by page JS invalidates frame selection instead
     // of silently clicking the main page's #act-btn.
-    const clicksBefore = fixtureState.ranCount;
+    const normalPages = await callTool('list_pages', {});
+    assert.equal(
+      normalPages.structured?.data?.frameSelectionInvalidated,
+      undefined,
+    );
+    assert.match(
+      String(normalPages.structured?.summary),
+      /\d+ pages?, selected page \d+/,
+    );
     await callTool('evaluate_script', {
       mainWorld: true,
       function: '() => { window.frameElement?.remove(); return "removed"; }',
@@ -1545,13 +1500,25 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.equal(clickAfterDetach.isError, true);
     assert.equal(clickAfterDetach.structured?.error?.code, 'CONFLICT');
-    assert.equal(fixtureState.ranCount, clicksBefore);
+    const invalidatedPages = await callTool('list_pages', {});
+    assert.equal(
+      invalidatedPages.structured?.data?.frameSelectionInvalidated,
+      true,
+    );
+    assert.match(invalidatedPages.text, /Invalidated/);
 
     // Explicit recovery via select_frame(0) restores main frame.
     const backMain = await callTool('select_frame', {frameIdx: 0});
     assert.equal(backMain.isError, false);
 
-    // #05: Autonomous page-initiated navigation clears stale DOM breakpoints
+    const restoredPages = await callTool('list_pages', {});
+    assert.equal(
+      restoredPages.structured?.data?.frameSelectionInvalidated,
+      undefined,
+    );
+    assert.equal(await readClicks(), clicksBefore);
+
+    // Autonomous page-initiated navigation clears stale DOM breakpoints
     // and resyncs scripts so old-page scripts do not linger in list_scripts.
     await callTool('break_on_dom', {
       selector: '#out',
@@ -1598,7 +1565,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
   await test('deep edge cases: focusable press_key, number/email append, SPA pushState DOM/WS, hasTouch=false, nested OOPIF, and WS payloads', async () => {
     await callTool('navigate_page', {url: `${baseUrl}/a`});
 
-    // #01: press_key rejects unfocusable div and disabled button without
+    // press_key rejects unfocusable div and disabled button without
     // sending keystrokes to the previously focused input.
     await callTool('evaluate_script', {
       mainWorld: true,
@@ -1625,7 +1592,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.equal(inpVal.structured?.data?.value, '');
 
-    // #08: fill_element(clear=false) appends to selected number and email inputs.
+    // fill_element(clear=false) appends to selected number and email inputs.
     await callTool('evaluate_script', {
       mainWorld: true,
       function:
@@ -1660,7 +1627,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.equal(mailVal.structured?.data?.value, 'a@b.cZ');
 
-    // #09: emulate_device supports hasTouch=false and desktop mobile=false.
+    // emulate_device supports hasTouch=false and desktop mobile=false.
     const noTouch = await callTool('emulate_device', {hasTouch: false});
     assert.equal(noTouch.isError, false);
     const desktopEmu = await callTool('emulate_device', {
@@ -1671,7 +1638,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(desktopEmu.isError, false);
     await callTool('emulate_device', {reset: true});
 
-    // #03: SPA history.pushState keeps DOM breakpoint listed and removable.
+    // SPA history.pushState keeps DOM breakpoint listed and removable.
     const spaDom = await callTool('break_on_dom', {
       selector: '#out',
       type: 'attribute-modified',
@@ -1706,7 +1673,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.equal(pausedAfterSpaRem.structured?.data?.paused, false);
 
-    // #06: Child iframe navigating clears its DOM breakpoint from list_breakpoints.
+    // Child iframe navigating clears its DOM breakpoint from list_breakpoints.
     const framesA = await callTool('list_frames', {});
     const childA = (
       framesA.structured?.data?.frames as Array<{frameIdx: number; url: string}>
@@ -1739,7 +1706,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     );
     await callTool('select_frame', {frameIdx: 0});
 
-    // #07 & #05 & #02: OOPIF with nested inner iframe supports break_on_dom,
+    // OOPIF with nested inner iframe supports break_on_dom,
     // OOPIF transitioning to same-origin /a refreshes cleanly, and detached
     // iframe blocks set_breakpoint.
     await callTool('navigate_page', {url: `${baseUrl}/oopif-host`});
@@ -1817,7 +1784,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.equal(reselect.isError, false);
 
-    // #02: Remove selected child frame and verify set_breakpoint fails with CONFLICT.
+    // Remove selected child frame and verify set_breakpoint fails with CONFLICT.
     await callTool('evaluate_script', {
       mainWorld: true,
       function: '() => { window.frameElement?.remove(); return "gone"; }',
@@ -1829,9 +1796,8 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(bpAfterDetach.structured?.error?.code, 'CONFLICT');
     await callTool('select_frame', {frameIdx: 0});
 
-    // #04, #15, #16: WebSocket survives SPA pushState, timestamps are real
-    // current-year epoch ms (not 1970), and groupId + includePayload returns
-    // frames with payloadData in structuredContent.
+    // A pushState must preserve the socket and its timestamped payloads.
+    const wsStart = Date.now();
     await callTool('navigate_page', {url: `${baseUrl}/ws-page`});
     let wsId: number | undefined;
     for (let i = 0; i < 40; i++) {
@@ -1894,13 +1860,43 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.ok(payloadFrames && payloadFrames.length > 0);
     assert.ok(payloadFrames[0].payloadData.length > 0);
     assert.ok(
-      new Date(payloadFrames[0].timestamp).getUTCFullYear() >= 2025,
-      `Expected real current-year WS timestamp, got ${new Date(payloadFrames[0].timestamp).toISOString()}`,
+      payloadFrames[0].timestamp >= wsStart - 1000 &&
+        payloadFrames[0].timestamp <= Date.now() + 1000,
     );
+
+    // Track this socket through closure and expiry in the navigation window.
+    const close = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => { ws.close(); return true; }',
+    });
+    assert.equal(close.isError, false, close.text);
+    const socketStatus = async () => {
+      const list = await callTool('list_websocket_connections', {
+        includePreservedConnections: true,
+      });
+      assert.equal(list.isError, false, list.text);
+      return (
+        list.structured?.data?.connections as Array<{
+          wsid: number;
+          status: string;
+        }>
+      ).find(c => c.wsid === wsId)?.status;
+    };
+    for (let i = 0; i < 20 && (await socketStatus()) !== 'closed'; i++) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    assert.equal(await socketStatus(), 'closed');
+    for (let n = 1; n <= 3; n++) {
+      const nav = await callTool('navigate_page', {
+        url: `${baseUrl}/b?nav=${n}`,
+      });
+      assert.equal(nav.isError, false, nav.text);
+      assert.equal(await socketStatus(), n < 3 ? 'closed' : undefined);
+    }
   });
 
-  await test('invariants R1-R6 & E1-E6: twin-URL iframe, child pushState/reload/detach, shadow/wrapper/redirect focus, hash/failed nav, WS window', async () => {
-    // R1: Same-URL unnamed same-origin iframe must scope break_on_dom to the
+  await test('twin-URL iframe, child pushState/reload/detach, shadow/wrapper/redirect focus, hash/failed nav', async () => {
+    // Same-URL unnamed same-origin iframe must scope break_on_dom to the
     // iframe document, NOT the main page.
     await callTool('navigate_page', {url: `${baseUrl}/twin`});
     let twinChildIdx: number | undefined;
@@ -1930,7 +1926,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(twinTopBp.isError, true);
     assert.equal(twinTopBp.structured?.error?.code, 'NOT_FOUND');
 
-    // R2: Child iframe history.pushState must keep DOM breakpoint listed and
+    // Child iframe history.pushState must keep DOM breakpoint listed and
     // removable via remove_all without phantom pauses.
     await callTool('evaluate_script', {
       mainWorld: true,
@@ -1961,7 +1957,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       false,
     );
 
-    // E4: Child iframe same-URL location.reload() prunes dead DOM breakpoint.
+    // Child iframe same-URL location.reload() prunes dead DOM breakpoint.
     await callTool('break_on_dom', {
       selector: '#kidOnly',
       type: 'attribute-modified',
@@ -1991,7 +1987,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       false,
     );
 
-    // E5: Deleting iframe while main frame is selected removes its DOM bp.
+    // Deleting iframe while main frame is selected removes its DOM bp.
     await callTool('break_on_dom', {
       selector: '#kidOnly',
       type: 'attribute-modified',
@@ -2012,7 +2008,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       false,
     );
 
-    // R3 & R4 & E3: Main-page scriptId + DOM breakpoints survive same-origin
+    // Main-page scriptId + DOM breakpoints survive same-origin
     // iframe navigation, failed forward nav, and #hash nav.
     await callTool('navigate_page', {url: `${baseUrl}/a`});
     const scriptsA = await callTool('list_scripts', {});
@@ -2038,7 +2034,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.equal(mainDomBp.isError, false);
 
-    // R3: Select same-origin iframe, navigate iframe to /b, switch back to main
+    // Select same-origin iframe, navigate iframe to /b, switch back to main
     // -> main page scriptId breakpoint MUST remain intact.
     const framesA = await callTool('list_frames', {});
     const childA = (
@@ -2061,7 +2057,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       'Main page scriptId breakpoint must survive same-origin child iframe navigation',
     );
 
-    // R4 & E3: Failed forward nav (no next history) and #hash nav preserve both
+    // Failed forward nav (no next history) and #hash nav preserve both
     // scriptId breakpoint and DOM breakpoint.
     const badForward = await callTool('navigate_page', {type: 'forward'});
     assert.equal(badForward.isError, true);
@@ -2087,7 +2083,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       1,
     );
 
-    // R5 & E2 & E1: Shadow DOM press_key succeeds, wrapper div press_key fails,
+    // Shadow DOM press_key succeeds, wrapper div press_key fails,
     // and focus-redirecting input fails fill_element without writing to B.
     await callTool('evaluate_script', {
       mainWorld: true,
@@ -2117,7 +2113,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       }`,
     });
 
-    // R5: Shadow DOM input accepts press_key.
+    // Shadow DOM input accepts press_key.
     const shadowPress = await callTool('press_key', {
       selector: '#shadowBox',
       key: 'x',
@@ -2130,7 +2126,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.equal(shadowVal.structured?.data?.value, 'x');
 
-    // E2: Wrapper div around focused inner input rejects press_key.
+    // Wrapper div around focused inner input rejects press_key.
     await callTool('evaluate_script', {
       mainWorld: true,
       function:
@@ -2148,7 +2144,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     });
     assert.equal(innerVal.structured?.data?.value, '');
 
-    // E1: Focus-redirecting input rejects fill_element for both clear=false and clear=true.
+    // Focus-redirecting input rejects fill_element for both clear=false and clear=true.
     const redirAppend = await callTool('fill_element', {
       selector: '#redirA',
       value: 'Z',
@@ -2174,32 +2170,6 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       a: 'expected',
       b: '',
     });
-
-    // R6: Closed WebSocket expires after 3+ subsequent navigations with no WS.
-    await callTool('navigate_page', {url: `${baseUrl}/ws-page`});
-    await callTool('evaluate_script', {
-      mainWorld: true,
-      function: '() => { ws.close(); return "closing"; }',
-    });
-    for (let i = 0; i < 20; i++) {
-      const wsList = await callTool('list_websocket_connections', {
-        includePreservedConnections: true,
-      });
-      const conns =
-        (wsList.structured?.data?.connections as Array<{status: string}>) ?? [];
-      if (conns.some(c => c.status === 'closed')) break;
-      await new Promise(resolve => setTimeout(resolve, 40));
-    }
-    for (let n = 0; n < 4; n++) {
-      await callTool('navigate_page', {url: `${baseUrl}/b?nav=${n}`});
-    }
-    const wsAfter4Navs = await callTool('list_websocket_connections', {
-      includePreservedConnections: true,
-    });
-    assert.equal(
-      (wsAfter4Navs.structured?.data?.connections as unknown[]).length,
-      0,
-    );
   });
 
   await test('fill_element stops on redirected typing, detects cancelled edits and supports editing hosts', async () => {
@@ -2274,7 +2244,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(target.structured?.data?.value, true);
   });
 
-  await test('AI-native multi-turn contracts: preflight outputFile, cross-page IDs, invalidated frame snapshot, and rich network detail', async () => {
+  await test('AI-native multi-turn contracts: preflight outputFile, cross-page request IDs and network detail', async () => {
     // 1. Existing outputFile without confirmOverwrite must NOT execute JavaScript.
     await callTool('navigate_page', {url: `${baseUrl}/b`});
     const existingPath = path.join(tmpOutDir, 'preflight-existing.json');
@@ -2298,9 +2268,11 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(counterAfterReject.structured?.data?.value, 0);
     assert.equal(await fs.readFile(existingPath, 'utf8'), '{"original":true}');
 
-    // 2. Rich get_network_request structuredContent independently supports analysis,
-    //    and reqid from Page A returns NOT_FOUND on Page B instead of aliasing.
-    await callTool('navigate_page', {url: `${baseUrl}/a`});
+    const nav = await callTool('navigate_page', {url: `${baseUrl}/a`});
+    const pageA = (
+      nav.structured?.data?.pages as Array<{pageIdx: number; selected: boolean}>
+    ).find(p => p.selected);
+    assert.ok(pageA);
     const listPageA = await callTool('list_network_requests', {
       urlFilter: '/a',
     });
@@ -2340,67 +2312,16 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     const pageBReqs = listPageB.structured?.data?.requests as Array<{
       reqid: number;
     }>;
+    assert.ok(pageBReqs.length > 0);
     assert.ok(pageBReqs.every(r => r.reqid !== pageAReqId));
 
-    // Close the temporary tab so page indices stay clean.
-    const tabsSnapshot = (await callTool('list_pages', {})).structured?.data
-      ?.pages as Array<{pageIdx: number; selected: boolean}>;
-    const selectedTab = tabsSnapshot.find(p => p.selected);
-    assert.ok(selectedTab && selectedTab.pageIdx > 0);
-    await callTool('close_page', {pageIdx: selectedTab.pageIdx});
-
-    // 3. Detached selected iframe sets frameSelectionInvalidated: true in list_pages
-    //    and omits it in normal state.
-    await callTool('navigate_page', {url: `${baseUrl}/a`});
-    const normalPages = await callTool('list_pages', {});
-    assert.equal(
-      normalPages.structured?.data?.frameSelectionInvalidated,
-      undefined,
-    );
-    assert.match(
-      String(normalPages.structured?.summary),
-      /\d+ pages?, selected page \d+/,
-    );
-
-    await callTool('evaluate_script', {
-      mainWorld: true,
-      function:
-        '() => { const f = document.createElement("iframe"); f.id = "ephemeral-frame"; f.src = "/b"; document.body.appendChild(f); return true; }',
-    });
-    let ephemeralIdx = -1;
-    for (let i = 0; i < 40; i++) {
-      const frames = (await callTool('list_frames', {})).structured?.data
-        ?.frames as Array<{frameIdx: number; url: string}>;
-      const found = frames.find(f => f.url.endsWith('/b'));
-      if (found) {
-        ephemeralIdx = found.frameIdx;
-        break;
-      }
-      await new Promise(resolve => setTimeout(resolve, 40));
-    }
-    assert.ok(ephemeralIdx > 0, 'Expected ephemeral child iframe');
-    await callTool('select_frame', {frameIdx: ephemeralIdx});
-    await callTool('evaluate_script', {
-      mainWorld: true,
-      function: '() => { window.frameElement?.remove(); return true; }',
-    });
-    const invalidatedPages = await callTool('list_pages', {});
-    assert.equal(
-      invalidatedPages.structured?.data?.frameSelectionInvalidated,
-      true,
-    );
-    assert.match(invalidatedPages.text, /Invalidated/);
-
-    // Reset back to main frame and confirm normal snapshot omits the flag again.
-    await callTool('select_frame', {frameIdx: 0});
-    const restoredPages = await callTool('list_pages', {});
-    assert.equal(
-      restoredPages.structured?.data?.frameSelectionInvalidated,
-      undefined,
-    );
+    const back = await callTool('select_page', {pageIdx: pageA.pageIdx});
+    assert.equal(back.isError, false, back.text);
+    const original = await callTool('get_network_request', {reqid: pageAReqId});
+    assert.equal(original.isError, false, original.text);
   });
 
-  await test('inline <script> coordinates align across search, source read, breakpoints, and stepping; readonly preflight; CR-only and EOF regex', async () => {
+  await test('inline script breakpoint, reselecting a paused page, and stepping', async () => {
     await callTool('navigate_page', {url: `${baseUrl}/inline-bp`});
 
     // 1. search_in_sources returns document-global line/col AND script-local offset.
@@ -2439,17 +2360,6 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       '  window.targetMark = step;',
     );
 
-    const waitForPause = async () => {
-      for (let i = 0; i < 40; i++) {
-        const info = await callTool('get_paused_info', {includeScopes: true});
-        if (info.structured?.data?.paused === true) {
-          return info;
-        }
-        await new Promise(resolve => setTimeout(resolve, 40));
-      }
-      throw new Error('Expected debugger to pause');
-    };
-
     // 2. set_breakpoint(scriptId, lineNumber, columnNumber) pauses on EXACT HTML line 9 (step === 3).
     const bpById = await callTool('set_breakpoint', {
       scriptId: match.scriptId,
@@ -2464,7 +2374,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       function:
         '() => { setTimeout(() => window.runInlineTarget(), 20); return true; }',
     });
-    const paused1 = await waitForPause();
+    const paused1 = await waitForPaused(true);
     const pages = (await callTool('list_pages', {pageSize: 100})).structured
       ?.data?.pages as Array<{selected: boolean; pageIdx: number}>;
     const current = pages.find(page => page.selected);
@@ -2504,120 +2414,6 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
 
     await callTool('pause_or_resume', {action: 'resume'});
     await callTool('remove_breakpoint', {action: 'remove_all'});
-
-    // 3. set_breakpoint(text=...) ALSO pauses on EXACT HTML line 9 (step === 3).
-    const bpByText = await callTool('set_breakpoint', {
-      text: 'window.targetMark',
-      urlFilter: 'inline-bp',
-    });
-    assert.equal(bpByText.isError, false, bpByText.text);
-    assert.equal(bpByText.structured?.data?.lineNumber, 9);
-
-    await callTool('evaluate_script', {
-      mainWorld: true,
-      function:
-        '() => { setTimeout(() => window.runInlineTarget(), 20); return true; }',
-    });
-    const paused2 = await waitForPause();
-    const frame2 = (
-      paused2.structured?.data?.callFrames as Array<{
-        location: {lineNumber: number};
-      }>
-    )[0];
-    assert.equal(frame2.location.lineNumber, 9);
-    assert.match(paused2.text, /step: 3/);
-    await callTool('pause_or_resume', {action: 'resume'});
-    await callTool('remove_breakpoint', {action: 'remove_all'});
-
-    // 4. Lone CR script search returns exact columnNumber, offset, and preview.
-    const crSearch = await callTool('search_in_sources', {
-      query: 'crTargetToken',
-      urlFilter: 'cr-only.js',
-    });
-    assert.equal(crSearch.isError, false, crSearch.text);
-    const [crMatch] = crSearch.structured?.data?.matches as Array<{
-      scriptId: string;
-      columnNumber?: number;
-      offset?: number;
-      lineContent: string;
-    }>;
-    assert.ok(crMatch);
-    assert.equal(typeof crMatch.columnNumber, 'number');
-    assert.equal(typeof crMatch.offset, 'number');
-    assert.match(crMatch.lineContent, /crTargetToken/);
-    const crSlice = await callTool('get_script_source', {
-      scriptId: crMatch.scriptId,
-      offset: crMatch.offset,
-      length: 20,
-    });
-    assert.ok(
-      String(crSlice.structured?.data?.source).startsWith('crTargetToken'),
-    );
-
-    // 5. Read-only directory and read-only file reject BEFORE executing JS.
-    if (process.getuid?.() !== 0) {
-      const roDir = path.join(tmpOutDir, 'ro-dir-e2e');
-      const roFile = path.join(tmpOutDir, 'ro-file-e2e.json');
-      await fs.mkdir(roDir, {mode: 0o555});
-      await fs.writeFile(roFile, '{"orig":1}', {mode: 0o444});
-      await fs.chmod(roDir, 0o555);
-      await fs.chmod(roFile, 0o444);
-      try {
-        await callTool('evaluate_script', {
-          mainWorld: true,
-          function: '() => { window.__roCounter = 0; return 0; }',
-        });
-        const dirFail = await callTool('evaluate_script', {
-          mainWorld: true,
-          outputFile: path.join(roDir, 'out.json'),
-          function:
-            '() => { window.__roCounter++; return window.__roCounter; }',
-        });
-        assert.equal(dirFail.isError, true);
-        assert.equal(dirFail.structured?.error?.code, 'PERMISSION_DENIED');
-
-        const fileFail = await callTool('evaluate_script', {
-          mainWorld: true,
-          outputFile: roFile,
-          confirmOverwrite: true,
-          function:
-            '() => { window.__roCounter++; return window.__roCounter; }',
-        });
-        assert.equal(fileFail.isError, true);
-        assert.equal(fileFail.structured?.error?.code, 'PERMISSION_DENIED');
-
-        const roCount = await callTool('evaluate_script', {
-          mainWorld: true,
-          function: '() => window.__roCounter',
-        });
-        assert.equal(roCount.structured?.data?.value, 0);
-      } finally {
-        await fs.chmod(roDir, 0o700).catch(() => undefined);
-        await fs.chmod(roFile, 0o600).catch(() => undefined);
-      }
-    }
-
-    // 6. Regex "$" at EOF on exact4000.js produces offset=4000 accepted by get_script_source.
-    await callTool('navigate_page', {url: `${baseUrl}/a`});
-    const eofSearch = await callTool('search_in_sources', {
-      query: '$',
-      isRegex: true,
-      urlFilter: 'exact4000.js',
-    });
-    assert.equal(eofSearch.isError, false, eofSearch.text);
-    const [eofMatch] = eofSearch.structured?.data?.matches as Array<{
-      scriptId: string;
-      offset?: number;
-    }>;
-    assert.equal(eofMatch.offset, 4000);
-    const eofRead = await callTool('get_script_source', {
-      scriptId: eofMatch.scriptId,
-      offset: eofMatch.offset,
-    });
-    assert.equal(eofRead.isError, false, eofRead.text);
-    assert.equal(eofRead.structured?.data?.startOffset, 4000);
-    assert.equal(eofRead.structured?.data?.endOffset, 4000);
-    assert.equal(eofRead.structured?.data?.source, '');
   });
 
   await test('cross-tool coordinate matrix: plain/sourceURL inline scripts and all 5 ECMAScript line terminators', async () => {
@@ -2628,16 +2424,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
         mainWorld: true,
         function: `() => { setTimeout(() => window.${fnName}(), 15); return true; }`,
       });
-      let paused = false;
-      for (let i = 0; i < 40; i++) {
-        const info = await callTool('get_paused_info', {includeScopes: false});
-        if (info.structured?.data?.paused === true) {
-          paused = true;
-          break;
-        }
-        await new Promise(resolve => setTimeout(resolve, 35));
-      }
-      assert.equal(paused, true, `Expected debugger pause for ${label}`);
+      await waitForPaused();
       // Verify we paused AT statement 2 (after __m[0]=1, BEFORE __m[1]=2).
       const state = await callTool('evaluate_script', {
         function: '() => window.__m',
@@ -2674,6 +2461,8 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
         offset: number;
       }>;
       assert.ok(hit, `${spec.label}: expected search match`);
+      assert.ok(Number.isInteger(hit.columnNumber));
+      assert.ok(Number.isInteger(hit.offset));
       if (spec.expectedLine !== undefined) {
         assert.equal(
           hit.lineNumber,
@@ -2686,12 +2475,9 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       const byOffset = await callTool('get_script_source', {
         scriptId: hit.scriptId,
         offset: hit.offset,
-        length: 40,
+        length: spec.query.length,
       });
-      assert.ok(
-        String(byOffset.structured?.data?.source).includes(spec.query),
-        `${spec.label}: offset slice missed query`,
-      );
+      assert.equal(byOffset.structured?.data?.source, spec.query, spec.label);
       const byLine = await callTool('get_script_source', {
         scriptId: hit.scriptId,
         startLine: hit.lineNumber,

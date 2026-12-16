@@ -115,9 +115,9 @@ test('set_breakpoint enforces mutually exclusive locator modes and supports url/
   ]);
 });
 
-test('set_breakpoint expands multiple occurrences on a single line and marks scriptId breakpoints non-restorable', async () => {
+test('set_breakpoint binds the second same-line occurrence to its exact script when URLs collide', async () => {
   const schema = zod.object(setBreakpoint.schema);
-  let capturedCol = -1;
+  let structured: Record<string, unknown> = {};
   await setBreakpoint.handler(
     {
       params: schema.parse({
@@ -127,7 +127,9 @@ test('set_breakpoint expands multiple occurrences on a single line and marks scr
     },
     {
       appendResponseLine: () => undefined,
-      setStructuredContent: () => undefined,
+      setStructuredContent: (value: Record<string, unknown>) => {
+        structured = value;
+      },
     } as never,
     {
       debuggerContext: {
@@ -157,9 +159,9 @@ test('set_breakpoint expands multiple occurrences on a single line and marks scr
           col: number,
         ) => {
           assert.equal(scriptId, 's-1');
-          capturedCol = col;
           return {
             breakpointId: 'bp-min-2',
+            url: 'https://example.test/min.js',
             scriptId,
             lineNumber: line,
             columnNumber: col,
@@ -170,32 +172,8 @@ test('set_breakpoint expands multiple occurrences on a single line and marks scr
       },
     } as never,
   );
-  assert.equal(capturedCol, 17);
-
-  let structured: Record<string, unknown> = {};
-  await setBreakpoint.handler(
-    {params: schema.parse({scriptId: 'ext-7', lineNumber: 1})},
-    {
-      appendResponseLine: () => undefined,
-      setStructuredContent: (val: Record<string, unknown>) => {
-        structured = val;
-      },
-    } as never,
-    {
-      debuggerContext: {
-        isEnabled: () => true,
-        setBreakpointByScriptId: async () => ({
-          breakpointId: 'bp-ext-7',
-          url: 'https://example.test/ext.js',
-          scriptId: 'ext-7',
-          lineNumber: 0,
-          columnNumber: 0,
-          restorable: false,
-          locations: [],
-        }),
-      },
-    } as never,
-  );
+  assert.equal(structured.scriptId, 's-1');
+  assert.equal(structured.columnNumber, 17);
   assert.equal(structured.restorable, false);
 });
 

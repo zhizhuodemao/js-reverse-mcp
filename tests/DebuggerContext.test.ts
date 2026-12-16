@@ -17,6 +17,7 @@ function createSession(
     objectPromiseResult?: boolean;
     failBreakpointRemoval?: boolean;
     failStepCommand?: boolean;
+    failSearchFor?: string;
   } = {},
 ) {
   const handlers = new Map<string, Set<(payload: unknown) => void>>();
@@ -83,6 +84,11 @@ function createSession(
             ],
           };
         case 'Debugger.searchInContent':
+          if (
+            options.failSearchFor &&
+            (params as {scriptId: string}).scriptId === options.failSearchFor
+          )
+            throw new Error('CDP search failed');
           return {
             result: [{lineNumber: 0, lineContent: 'const inlineToken = true;'}],
           };
@@ -136,17 +142,6 @@ function createSession(
             this: {type: 'undefined'},
           },
         ],
-      });
-    },
-    emitInlineScript() {
-      session.emit('Debugger.scriptParsed', {
-        scriptId: 'inline-script',
-        url: '',
-        startLine: 0,
-        startColumn: 0,
-        endLine: 0,
-        endColumn: 25,
-        hash: '',
       });
     },
     emit: session.emit,
@@ -320,35 +315,14 @@ test('removeAllBreakpoints reports partial failures honestly', async () => {
   assert.equal(context.getXHRBreakpoints().length, 0);
 });
 
-test('source search includes inline/eval scripts without URLs', async () => {
-  const fake = createSession();
-  const context = new DebuggerContext();
-  await context.enable(fake.session);
-  fake.emitInlineScript();
-
-  const result = await context.searchInScripts('inlineToken');
-  assert.deepEqual(result.matches, [
-    {
-      scriptId: 'inline-script',
-      url: '',
-      lineNumber: 0,
-      lineContent: 'const inlineToken = true;',
-    },
-  ]);
-});
-
 test('source search pre-filters scripts by urlFilter before sending CDP searchInContent', async () => {
   const fake = createSession();
   const context = new DebuggerContext();
   await context.enable(fake.session);
 
-  for (let i = 0; i < 100; i++) {
-    fake.emitScript(
-      `s-${i}`,
-      i === 1 ? 'http://localhost/1.JS' : `http://localhost/${i}.js`,
-    );
-  }
-  fake.emitInlineScript();
+  fake.emitScript('a', 'http://localhost/1.JS');
+  fake.emitScript('b', 'http://localhost/2.js');
+  fake.emitScript('inline-script', '');
 
   const filtered = await context.searchInScripts('inlineToken', {
     urlFilter: '/1.js',
@@ -365,63 +339,39 @@ test('source search pre-filters scripts by urlFilter before sending CDP searchIn
   const unfilteredCalls = fake.commands.filter(
     command => command.method === 'Debugger.searchInContent',
   );
-  assert.equal(unfilteredCalls.length, 101);
-  assert.equal(unfiltered.matches.length, 101);
-  assert.equal(unfiltered.searchedScripts, 101);
+  assert.equal(unfilteredCalls.length, 3);
+  assert.equal(unfiltered.matches.length, 3);
+  assert.deepEqual(
+    unfiltered.matches.find(m => m.scriptId === 'inline-script'),
+    {
+      scriptId: 'inline-script',
+      url: '',
+      lineNumber: 0,
+      lineContent: 'const inlineToken = true;',
+    },
+  );
+  assert.equal(unfiltered.searchedScripts, 3);
   assert.equal(unfiltered.failedScripts, 0);
 });
 
 test('searchInScripts distinguishes searchedScripts, failedScripts, and user-filtered scripts', async () => {
-  const handlers = new Map<string, Set<(params: unknown) => void>>();
-  const session = {
-    on(event: string, handler: (params: unknown) => void) {
-      let set = handlers.get(event);
-      if (!set) {
-        set = new Set();
-        handlers.set(event, set);
-      }
-      set.add(handler);
-    },
-    off(event: string, handler: (params: unknown) => void) {
-      handlers.get(event)?.delete(handler);
-    },
-    async send(method: string, params?: Record<string, unknown>) {
-      if (method === 'Debugger.searchInContent') {
-        if (params?.scriptId === 's-fail') {
-          throw new Error('WASM script not searchable');
-        }
-        return {result: []};
-      }
-      return {};
-    },
-  };
-  const emit = (event: string, params: unknown) => {
-    for (const h of handlers.get(event) ?? []) h(params);
-  };
+  const fake = createSession('fulfilled', {failSearchFor: 's-fail'});
   const context = new DebuggerContext();
-  await context.enable(session as never);
-  emit('Debugger.scriptParsed', {
-    scriptId: 's-ok',
-    url: 'https://example.test/app.js',
-    hash: 'h1',
-  });
-  emit('Debugger.scriptParsed', {
-    scriptId: 's-fail',
-    url: 'https://example.test/app-wasm.js',
-    hash: 'h2',
-  });
-  emit('Debugger.scriptParsed', {
-    scriptId: 's-excluded',
-    url: 'https://other.test/vendor.js',
-    hash: 'h3',
-  });
+  await context.enable(fake.session);
+  fake.emitScript('s-ok', 'https://example.test/app.js');
+  fake.emitScript('s-fail', 'https://example.test/app-fail.js');
+  fake.emitScript('s-excluded', 'https://other.test/vendor.js');
 
   const partial = await context.searchInScripts('needle', {urlFilter: 'app'});
   assert.equal(partial.searchedScripts, 1);
   assert.equal(partial.failedScripts, 1);
+  assert.deepEqual(
+    partial.matches.map(m => m.scriptId),
+    ['s-ok'],
+  );
 
   const allFailed = await context.searchInScripts('needle', {
-    urlFilter: 'app-wasm',
+    urlFilter: 'app-fail',
   });
   assert.equal(allFailed.searchedScripts, 0);
   assert.equal(allFailed.failedScripts, 1);

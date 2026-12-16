@@ -12,7 +12,7 @@ import {Mutex} from '../src/Mutex.js';
 import {zod} from '../src/third_party/index.js';
 import {ToolError} from '../src/ToolError.js';
 import {ToolCategory} from '../src/tools/categories.js';
-import {ALL_TOOLS, createToolRegistry} from '../src/tools/registry.js';
+import {createToolRegistry} from '../src/tools/registry.js';
 import {
   createToolOutputSchema,
   type Context,
@@ -37,13 +37,12 @@ function createTool(
   };
 }
 
-test('ALL_TOOLS exposes 39 unique sorted tools and rejects duplicate names', () => {
-  assert.equal(ALL_TOOLS.length, 39);
-  const names = ALL_TOOLS.map(tool => tool.name);
-  assert.deepEqual(
-    names,
-    [...names].sort((a, b) => a.localeCompare(b)),
-  );
+test('createToolRegistry sorts definitions and rejects duplicate names', () => {
+  const names = createToolRegistry([
+    createTool({name: 'z'}),
+    createTool({name: 'a'}),
+  ]).map(tool => tool.name);
+  assert.deepEqual(names, ['a', 'z']);
   assert.throws(
     () =>
       createToolRegistry([

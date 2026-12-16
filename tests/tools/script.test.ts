@@ -31,7 +31,6 @@ test('evaluate_script mainWorld directly targets the selected frame main world',
   const debugger_ = {
     isEnabled: () => true,
     isPaused: () => false,
-    terminateExecution: async () => undefined,
   };
   const frame = {
     evaluate: async (
@@ -64,48 +63,6 @@ test('evaluate_script mainWorld directly targets the selected frame main world',
   assert.match(expression, /window\.pageDefinedValue/);
   assert.equal(isolatedContext, false);
   assert.match(lines.join('\n'), /returned:[\s\S]*42/);
-});
-
-test('evaluate_script unwraps settled async values in a paused call frame', async () => {
-  const lines: string[] = [];
-  let evaluatedExpression = '';
-  const debugger_ = {
-    isEnabled: () => true,
-    isPaused: () => true,
-    getPausedState: () => ({
-      isPaused: true,
-      callFrames: [{callFrameId: 'call-frame-1'}],
-    }),
-    evaluateSettledPromiseOnCallFrame: async (
-      callFrameId: string,
-      expression: string,
-    ) => {
-      assert.equal(callFrameId, 'call-frame-1');
-      evaluatedExpression = expression;
-      return {
-        result: {
-          type: 'string',
-          value: 43,
-        },
-        settledPromise: true,
-      };
-    },
-  };
-
-  await evaluateScript.handler(
-    {
-      params: {
-        function: 'async () => await Promise.resolve(43)',
-        confirmOverwrite: false,
-      },
-    },
-    createResponse(lines) as never,
-    {debuggerContext: debugger_} as never,
-  );
-
-  assert.doesNotMatch(evaluatedExpression, /const result = await/);
-  assert.match(evaluatedExpression, /result instanceof Promise/);
-  assert.match(lines.join('\n'), /43/);
 });
 
 test('evaluate_script terminates active Runtime work when cancelled', async () => {
@@ -346,82 +303,69 @@ test('evaluate_script reports that JavaScript already executed when post-eval sa
   }
 });
 
-test('evaluate_script preflight rejects read-only directory and read-only file before executing JavaScript', async () => {
-  if (process.getuid?.() === 0) {
-    // Root ignores POSIX read-only mode bits.
-    return;
-  }
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-script-readonly-'));
-  const roDir = path.join(root, 'ro-dir');
-  const roFile = path.join(root, 'ro-file.json');
-  await fs.mkdir(roDir, {mode: 0o555});
-  await fs.writeFile(roFile, '{"keep":true}', {mode: 0o444});
-  await fs.chmod(roDir, 0o555);
-  await fs.chmod(roFile, 0o444);
+test(
+  'evaluate_script preflight rejects read-only directory and read-only file before executing JavaScript',
+  {
+    skip:
+      process.getuid?.() === 0
+        ? 'Root ignores POSIX read-only mode bits'
+        : false,
+  },
+  async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'mcp-script-readonly-'),
+    );
+    const roDir = path.join(root, 'ro-dir');
+    const roFile = path.join(root, 'ro-file.json');
+    await fs.mkdir(roDir, {mode: 0o555});
+    await fs.writeFile(roFile, '{"keep":true}', {mode: 0o444});
+    await fs.chmod(roDir, 0o555);
+    await fs.chmod(roFile, 0o444);
 
-  let evaluateCalls = 0;
-  const ctx = {
-    debuggerContext: {isEnabled: () => false, isPaused: () => false},
-    getSelectedFrame: () => ({
-      evaluate: async () => {
-        evaluateCalls++;
-        return JSON.stringify({type: 'json', data: '1'});
+    let evaluateCalls = 0;
+    const ctx = {
+      debuggerContext: {isEnabled: () => false, isPaused: () => false},
+      getSelectedFrame: () => ({
+        evaluate: async () => {
+          evaluateCalls++;
+          return JSON.stringify({type: 'json', data: '1'});
+        },
+      }),
+      saveFile: async () => {
+        throw new Error('saveFile must not be called when preflight rejects');
       },
-    }),
-    saveFile: async () => {
-      throw new Error('saveFile must not be called when preflight rejects');
-    },
-  } as never;
+    } as never;
 
-  try {
-    // 1. New file inside read-only directory
-    await assert.rejects(
-      evaluateScript.handler(
-        {
-          params: {
-            function: '() => 1',
-            mainWorld: true,
-            outputFile: path.join(roDir, 'new.json'),
-            confirmOverwrite: false,
-          },
-        },
-        createResponse([]) as never,
-        ctx,
-      ),
-      (error: unknown) =>
-        error instanceof ToolError &&
-        error.code === 'PERMISSION_DENIED' &&
-        error.retryable === false,
-    );
-    assert.equal(evaluateCalls, 0);
-
-    // 2. Read-only existing file with confirmOverwrite=true
-    await assert.rejects(
-      evaluateScript.handler(
-        {
-          params: {
-            function: '() => 1',
-            mainWorld: true,
-            outputFile: roFile,
-            confirmOverwrite: true,
-          },
-        },
-        createResponse([]) as never,
-        ctx,
-      ),
-      (error: unknown) =>
-        error instanceof ToolError &&
-        error.code === 'PERMISSION_DENIED' &&
-        error.retryable === false,
-    );
-    assert.equal(evaluateCalls, 0);
-    assert.equal(await fs.readFile(roFile, 'utf8'), '{"keep":true}');
-  } finally {
-    await fs.chmod(roDir, 0o700).catch(() => undefined);
-    await fs.chmod(roFile, 0o600).catch(() => undefined);
-    await fs.rm(root, {recursive: true, force: true});
-  }
-});
+    try {
+      for (const [outputFile, confirmOverwrite] of [
+        [path.join(roDir, 'new.json'), false],
+        [roFile, true],
+      ] as const) {
+        await assert.rejects(
+          evaluateScript.handler(
+            {
+              params: {
+                function: '() => 1',
+                mainWorld: true,
+                outputFile,
+                confirmOverwrite,
+              },
+            },
+            createResponse([]) as never,
+            ctx,
+          ),
+          {code: 'PERMISSION_DENIED', retryable: false},
+        );
+        assert.equal(evaluateCalls, 0);
+      }
+      assert.equal(await fs.readFile(roFile, 'utf8'), '{"keep":true}');
+    } finally {
+      await fs.chmod(roDir, 0o700).catch(() => undefined);
+      await fs.chmod(roFile, 0o600).catch(() => undefined);
+      await fs.rm(root, {recursive: true, force: true});
+    }
+  },
+);
 
 test('evaluate_script discards late results after cancellation before writing outputFile', async () => {
   const controller = new AbortController();

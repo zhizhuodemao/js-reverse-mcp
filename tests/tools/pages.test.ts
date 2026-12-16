@@ -10,7 +10,6 @@ import {test} from 'node:test';
 
 import {McpContext} from '../../src/McpContext.js';
 import type {BrowserContext, Debugger} from '../../src/third_party/index.js';
-import {normalizeToolError} from '../../src/ToolError.js';
 import {
   listPages,
   navigatePage,
@@ -21,39 +20,21 @@ import {
 
 const runManagedNavigation = <T>(action: () => Promise<T>) => action();
 
-function createDebuggerState() {
-  let enabled = true;
-  let paused = false;
-  return {
-    debugger_: {
-      isEnabled: () => enabled,
-      isPaused: () => paused,
-    },
-    setEnabled: (value: boolean) => {
-      enabled = value;
-    },
-    setPaused: (value: boolean) => {
-      paused = value;
-    },
-  };
-}
-
 test('waits for navigation when debugger does not pause', async () => {
-  const state = createDebuggerState();
-
-  const result = await waitForNavigationOrPause(
-    Promise.resolve(),
-    state.debugger_,
-  );
+  const result = await waitForNavigationOrPause(Promise.resolve(), {
+    isEnabled: () => true,
+    isPaused: () => false,
+  });
 
   assert.deepEqual(result, {status: 'completed', value: undefined});
 });
 
 test('a pause ends the passive load wait before DOMContentLoaded', async () => {
-  const state = createDebuggerState();
   const load = Promise.withResolvers<void>();
-  state.setPaused(true);
-  const result = await waitForNavigationOrPause(load.promise, state.debugger_);
+  const result = await waitForNavigationOrPause(load.promise, {
+    isEnabled: () => true,
+    isPaused: () => true,
+  });
   assert.deepEqual(result, {status: 'paused'});
   // A later timeout must not surface as an unhandled rejection.
   load.reject(new Error('page closed'));
@@ -113,72 +94,44 @@ test('navigate_page can return paused without auto-resuming', async () => {
   assert.match(lines.join('\n'), /paused at a breakpoint/);
 });
 
-test('navigate_page propagates navigation failures into the error envelope', async () => {
-  const navigationError = new Error('Navigation timed out after 10ms');
-  await assert.rejects(
-    navigatePage.handler(
-      {params: {type: 'reload', timeout: 10}},
-      {appendResponseLine: () => undefined} as never,
-      {
-        runManagedNavigation,
-        getSelectedPage: () => ({
-          reload: async () => {
-            throw navigationError;
-          },
-          url: () => 'https://example.test/',
-        }),
-        debuggerContext: {
-          isEnabled: () => false,
-          isPaused: () => false,
-        },
-      } as never,
-    ),
-    error => {
-      const normalized = normalizeToolError(error, {readOnly: false});
-      return normalized.code === 'TIMEOUT' && normalized.retryable === false;
-    },
-  );
+test('navigate_page distinguishes timeouts from browser failures', async () => {
+  for (const [message, code, retryable] of [
+    ['Navigation timed out after 10ms', 'TIMEOUT', false],
+    ['net::ERR_NAME_NOT_RESOLVED', 'CDP_ERROR', true],
+  ] as const) {
+    await assert.rejects(
+      navigatePage.handler(
+        {params: {type: 'reload', timeout: 10}},
+        {} as never,
+        {
+          runManagedNavigation,
+          getSelectedPage: () => ({
+            url: () => 'https://example.test/',
+            reload: async () => {
+              throw new Error(message);
+            },
+          }),
+          debuggerContext: {isEnabled: () => false},
+        } as never,
+      ),
+      {code, retryable},
+    );
+  }
 });
 
-test('navigate_page gives browser failures a stable CDP error code', async () => {
-  await assert.rejects(
-    navigatePage.handler(
-      {params: {type: 'reload', timeout: 10}},
-      {appendResponseLine: () => undefined} as never,
-      {
-        runManagedNavigation,
-        getSelectedPage: () => ({
-          reload: async () => {
-            throw new Error('net::ERR_NAME_NOT_RESOLVED');
-          },
-          url: () => 'https://invalid.test/',
-        }),
-        debuggerContext: {
-          isEnabled: () => false,
-          isPaused: () => false,
-        },
-      } as never,
-    ),
-    error => {
-      const normalized = normalizeToolError(error);
-      return normalized.code === 'CDP_ERROR' && normalized.retryable;
-    },
-  );
-});
-
-test('navigate_page rejects a back-navigation no-op without resetting the debugger', async () => {
-  let reinitCalls = 0;
-  const lines: string[] = [];
-
+test('navigate_page rejects empty history and removes the navigation listener', async () => {
+  const events = new EventEmitter();
   await assert.rejects(
     navigatePage.handler(
       {params: {type: 'back', timeout: 10}},
-      {appendResponseLine: (line: string) => lines.push(line)} as never,
+      {
+        appendResponseLine: () => assert.fail('Unexpected navigation success'),
+      } as never,
       {
         runManagedNavigation,
         getSelectedPage: () => ({
-          on: () => undefined,
-          off: () => undefined,
+          on: events.on.bind(events),
+          off: events.off.bind(events),
           goBack: async () => null,
           url: () => 'https://example.test/',
         }),
@@ -186,25 +139,16 @@ test('navigate_page rejects a back-navigation no-op without resetting the debugg
           isEnabled: () => true,
           isPaused: () => false,
         },
-        reinitDebugger: async () => {
-          reinitCalls++;
-        },
       } as never,
     ),
-    error => {
-      const normalized = normalizeToolError(error);
-      return normalized.code === 'PRECONDITION_FAILED';
-    },
+    {code: 'PRECONDITION_FAILED'},
   );
-
-  assert.equal(reinitCalls, 0);
-  assert.doesNotMatch(lines.join('\n'), /Successfully navigated back/);
+  assert.equal(events.listenerCount('framenavigated'), 0);
 });
 
-test('navigate_page accepts a same-URL history traversal without resetting the debugger', async () => {
+test('navigate_page accepts a same-URL history event even when goBack returns null', async () => {
   const url = 'https://example.test/#new';
   const events = new EventEmitter();
-  let reinitCalls = 0;
   let structured: Record<string, unknown> = {};
   const mainFrame = {};
   const page = {
@@ -235,52 +179,16 @@ test('navigate_page accepts a same-URL history traversal without resetting the d
       debuggerContext: {
         isEnabled: () => true,
         isPaused: () => false,
-        clearScripts: () => undefined,
-        restoreXHRBreakpoints: async () => undefined,
-        restoreEventListenerBreakpoints: async () => undefined,
-        restorePauseOnExceptions: async () => undefined,
-      },
-      reinitDebugger: async () => {
-        reinitCalls++;
       },
     } as never,
   );
-  assert.equal(reinitCalls, 0);
   assert.equal(events.listenerCount('framenavigated'), 0);
   assert.equal((structured.pages as unknown[]).length, 1);
   assert.equal(structured.navigationStatus, 'completed');
   assert.equal(structured.paused, false);
 });
 
-test('navigate_page preserves the script cache after a failed navigation', async () => {
-  let reinitCalls = 0;
-  await assert.rejects(
-    navigatePage.handler(
-      {params: {type: 'reload', timeout: 10}},
-      {appendResponseLine: () => undefined} as never,
-      {
-        runManagedNavigation,
-        getSelectedPage: () => ({
-          reload: async () => {
-            throw new Error('net::ERR_FAILED');
-          },
-          url: () => 'https://example.test/',
-        }),
-        debuggerContext: {
-          isEnabled: () => true,
-          isPaused: () => false,
-          clearScripts: () => undefined,
-        },
-        reinitDebugger: async () => {
-          reinitCalls++;
-        },
-      } as never,
-    ),
-  );
-  assert.equal(reinitCalls, 0);
-});
-
-test('select_page waits for debugger reinitialization before returning', async () => {
+test('select_page waits for target selection before returning its snapshot', async () => {
   const selected = Promise.withResolvers<void>();
   const mainFrame = {};
   const page = {

@@ -41,6 +41,9 @@ test('positive integer resource IDs reject 0, negatives, and decimals while allo
 
   const saveNetworkSchema = zod.object(saveNetworkRequest.schema);
   assert.throws(() =>
+    saveNetworkSchema.parse({reqid: 1, filePath: '/tmp/a.json', part: 'bogus'}),
+  );
+  assert.throws(() =>
     saveNetworkSchema.parse({reqid: 0, filePath: '/tmp/a.json'}),
   );
   assert.equal(

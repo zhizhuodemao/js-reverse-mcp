@@ -78,7 +78,6 @@ function createObservedRequest(opts: {
       }
       return response;
     },
-    sizes: async () => ({responseBodySize: bodyBuffer.length}),
     timing: () => ({
       startTime: 0,
       domainLookupStart: -1,
@@ -145,37 +144,36 @@ test('readNetworkRequestDetail reads request metadata and response at most once'
   );
 });
 
-test('renderNetworkRequestDetail distinguishes running vs paused pending requests purely', () => {
-  const base = {
-    reqid: 7,
+test('pending requests reflect debugger state in the list, detail and export hints without reading a response', async () => {
+  const {request, counts} = createObservedRequest({
     url: 'https://example.test/slow',
-    method: 'GET',
-    resourceType: 'fetch',
     pending: true,
-    timingLines: ['- Duration: pending'],
-    requestHeaderLines: [],
-    responseHeaderLines: [],
-    setCookieLines: [],
-    exportHints: [],
-    redirectChainLines: [],
-  };
-
-  const running = renderNetworkRequestDetail({
-    ...base,
-    status: '[pending: waiting for response]',
-    debuggerPaused: false,
   });
-  assert.match(running.lines.join('\n'), /waiting for response/);
-  assert.doesNotMatch(running.lines.join('\n'), /pause_or_resume/);
-
-  const paused = renderNetworkRequestDetail({
-    ...base,
-    status: '[pending: execution paused; resume before reading response data]',
-    debuggerPaused: true,
-  });
-  assert.match(paused.lines.join('\n'), /pause_or_resume\(action="resume"\)/);
-  assert.equal(running.data.request.debuggerPaused, false);
-  assert.equal(paused.data.request.debuggerPaused, true);
+  for (const paused of [false, true]) {
+    const ctx: NetworkReadContext = {
+      getNetworkRequests: () => [request],
+      getNetworkRequestById: () => request,
+      getNetworkRequestStableId: () => 7,
+      isDebuggerPaused: () => paused,
+    };
+    const list = await listNetworkRequestsView(ctx);
+    const detail = await readNetworkRequestDetail(ctx, 7);
+    const rendered = renderNetworkRequestDetail(detail);
+    const status = paused
+      ? '[pending: execution paused; resume before reading response data]'
+      : '[pending: waiting for response]';
+    assert.equal(list.items[0].status, status);
+    assert.ok(list.items[0].summaryLine.includes(status));
+    assert.equal(rendered.data.request.status, status);
+    assert.equal(rendered.data.request.debuggerPaused, paused);
+    assert.equal(rendered.lines.join('\n').includes('pause_or_resume'), paused);
+    assert.match(
+      detail.exportHints.join('\n'),
+      paused ? /pause_or_resume/ : /Retry later/,
+    );
+  }
+  assert.equal(counts.response, 0);
+  assert.equal(counts.body, 0);
 });
 
 test('renderNetworkRequestDetail exposes Set-Cookie, failure, redirects, and exportHints in structured data', () => {
@@ -233,7 +231,7 @@ test('listNetworkRequestsView shows newest first without mutating storage and sk
   const view = await listNetworkRequestsView(ctx);
   const rendered = renderNetworkRequestList(view);
   const text = rendered.lines.join('\n');
-  assert.ok(text.indexOf('/latest') < text.indexOf('/first'));
+  assert.match(text, /\/latest[\s\S]*\/first/);
   assert.deepEqual(stored, [first.request, latest.request]);
   assert.equal(first.counts.body, 0);
   assert.equal(latest.counts.body, 0);
