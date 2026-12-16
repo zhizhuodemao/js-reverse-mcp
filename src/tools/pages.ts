@@ -292,19 +292,6 @@ export const navigatePage = defineTool({
     const debugger_ = context.debuggerContext;
     const urlBeforeNavigation = page.url();
 
-    // Reset any selected child frame back to the main frame, re-attach the
-    // debugger from any OOPIF back to the main page, and clear stale script IDs
-    // BEFORE navigation without sending Debugger.disable on the main page.
-    //
-    // Note: Debugger.setBreakpointByUrl breakpoints survive navigation, but
-    // DOMDebugger XHR/event breakpoints and exception pause state are reset by
-    // Chrome on navigation — we restore them after navigation completes.
-    if (typeof context.prepareForNavigation === 'function') {
-      await context.prepareForNavigation();
-    } else if (debugger_.isEnabled()) {
-      debugger_.clearScripts();
-    }
-
     // Use plain navigation without waitForEventsAfterAction to avoid creating
     // a CDP session during navigation. Anti-bot systems detect the extra
     // CDP session that WaitForHelper creates (Page.frameStartedNavigating listener).
@@ -363,13 +350,24 @@ export const navigatePage = defineTool({
       }
     })();
 
+    const runNav = async () =>
+      waitForNavigationOrPause(navSpec.execute(), debugger_, () =>
+        context.stopPageLoading(page),
+      );
+
     request.signal?.throwIfAborted();
     let navigationCompleted = false;
-    const result = await waitForNavigationOrPause(
-      navSpec.execute(),
-      debugger_,
-      () => context.stopPageLoading(page),
-    );
+    const result =
+      typeof context.runManagedNavigation === 'function'
+        ? await context.runManagedNavigation(runNav)
+        : await (async () => {
+            if (typeof context.prepareForNavigation === 'function') {
+              await context.prepareForNavigation();
+            } else if (debugger_.isEnabled()) {
+              debugger_.clearScripts();
+            }
+            return runNav();
+          })();
     if (result.status === 'completed') {
       if (result.value === null) {
         // Same-document or non-HTTP navigations can return null without

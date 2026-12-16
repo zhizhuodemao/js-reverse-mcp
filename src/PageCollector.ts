@@ -362,9 +362,11 @@ export class PageCollector<T> {
 }
 
 const cdpRequestIdSymbol = Symbol('cdpRequestId');
+const preCdpRequestSymbol = Symbol('preCdpRequest');
 const responseBodyPageSymbol = Symbol('responseBodyPage');
 type RequestWithNetworkMetadata = HTTPRequest & {
   [cdpRequestIdSymbol]?: string;
+  [preCdpRequestSymbol]?: boolean;
   [networkRequestObservedAtSymbol]?: number;
   [responseBodyCacheSymbol]?: Promise<CachedResponseBody>;
   [responseBodySizeSymbol]?: number;
@@ -589,13 +591,22 @@ function initiatorKey(url: string, method: string): string {
   return `${method} ${url}`;
 }
 
+interface PendingInitiatorEntry {
+  requestId: string;
+  initiator: RequestInitiator;
+}
+
 export class NetworkCollector extends PageCollector<HTTPRequest> {
-  // Initiators keyed by CDP requestId. Requires cdpRequestIdSymbol to have been
-  // mapped onto the request, which races against event delivery.
+  // Initiators keyed by CDP requestId.
   #initiators = new WeakMap<Page, Map<string, RequestInitiator>>();
-  // Initiators keyed by "METHOD url". Order-independent fallback used when the
-  // requestId mapping lost the race, so the initiator is still recoverable.
-  #initiatorsByKey = new WeakMap<Page, Map<string, RequestInitiator>>();
+  // Per-key FIFO queues of unclaimed CDP requestWillBeSent events that arrived
+  // before Playwright emitted the corresponding page 'request' event. Paired
+  // 1:1 with post-CDP requests only; never reused across distinct requests.
+  #pendingInitiators = new WeakMap<
+    Page,
+    Map<string, PendingInitiatorEntry[]>
+  >();
+  #cdpEnabledPages = new WeakSet<Page>();
   #cdpListeners = new WeakMap<Page, () => void>();
   #sessionProvider: CdpSessionProvider;
   #cdpRequested = false;
@@ -715,10 +726,25 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
 
   async #performInitiatorSetup(page: Page): Promise<void> {
     const initiatorMap = new Map<string, RequestInitiator>();
-    const initiatorByKey = new Map<string, RequestInitiator>();
+    const pendingByKey = new Map<string, PendingInitiatorEntry[]>();
+    let pendingCount = 0;
     const client = await this.#sessionProvider.getSession(page);
     if (!this.storage.has(page)) {
       return;
+    }
+
+    // Mark all requests already observed before CDP Network.enable so they can
+    // never be misattributed to a future request with the same URL+method.
+    const existingNavigations = this.storage.get(page);
+    if (existingNavigations) {
+      for (const bucket of existingNavigations) {
+        for (const request of bucket) {
+          const req = request as RequestWithNetworkMetadata;
+          if (!req[cdpRequestIdSymbol]) {
+            req[preCdpRequestSymbol] = true;
+          }
+        }
+      }
     }
 
     // Listen before enabling the domain so the first emitted request cannot
@@ -728,12 +754,6 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
     ): void => {
       if (event.initiator) {
         initiatorMap.set(event.requestId, event.initiator as RequestInitiator);
-        // Also key by URL+method so getInitiator can recover the initiator
-        // even when the requestId mapping below loses the delivery race.
-        initiatorByKey.set(
-          initiatorKey(event.request.url, event.request.method),
-          event.initiator as RequestInitiator,
-        );
         // Bound memory: drop oldest entries beyond the cap (Map preserves
         // insertion order, so the first key is the oldest).
         while (initiatorMap.size > MAX_INITIATOR_ENTRIES) {
@@ -743,29 +763,59 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
           }
           initiatorMap.delete(oldest);
         }
-        while (initiatorByKey.size > MAX_INITIATOR_ENTRIES) {
-          const oldest = initiatorByKey.keys().next().value;
-          if (oldest === undefined) {
-            break;
-          }
-          initiatorByKey.delete(oldest);
-        }
       }
 
-      // Map CDP request ID to Playwright Request via URL+method matching.
+      // Pair 1:1 with the oldest unbound post-CDP Playwright Request matching
+      // URL+method. Never bind to pre-CDP historical requests.
+      let matched = false;
       const navigations = this.storage.get(page);
       if (navigations) {
         for (const navigation of navigations) {
           for (const request of navigation) {
             const req = request as RequestWithNetworkMetadata;
             if (
+              !req[preCdpRequestSymbol] &&
               !req[cdpRequestIdSymbol] &&
               req.url() === event.request.url &&
               req.method() === event.request.method
             ) {
               req[cdpRequestIdSymbol] = event.requestId;
+              matched = true;
               break;
             }
+          }
+          if (matched) {
+            break;
+          }
+        }
+      }
+
+      if (!matched && event.initiator) {
+        const key = initiatorKey(event.request.url, event.request.method);
+        let queue = pendingByKey.get(key);
+        if (!queue) {
+          queue = [];
+          pendingByKey.set(key, queue);
+        }
+        queue.push({
+          requestId: event.requestId,
+          initiator: event.initiator as RequestInitiator,
+        });
+        pendingCount++;
+        while (pendingCount > MAX_INITIATOR_ENTRIES) {
+          const oldestKey = pendingByKey.keys().next().value;
+          if (oldestKey === undefined) {
+            break;
+          }
+          const oldestQueue = pendingByKey.get(oldestKey);
+          if (oldestQueue && oldestQueue.length > 0) {
+            oldestQueue.shift();
+            pendingCount--;
+            if (oldestQueue.length === 0) {
+              pendingByKey.delete(oldestKey);
+            }
+          } else {
+            pendingByKey.delete(oldestKey);
           }
         }
       }
@@ -781,6 +831,9 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
 
     let listenerAttached = false;
     try {
+      this.#initiators.set(page, initiatorMap);
+      this.#pendingInitiators.set(page, pendingByKey);
+      this.#cdpEnabledPages.add(page);
       addCdpEventListener(
         client,
         'Network.requestWillBeSent',
@@ -790,18 +843,51 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
       await client.send('Network.enable');
       if (!this.storage.has(page)) {
         cleanup();
+        this.#initiators.delete(page);
+        this.#pendingInitiators.delete(page);
+        this.#cdpEnabledPages.delete(page);
         return;
       }
 
-      this.#initiators.set(page, initiatorMap);
-      this.#initiatorsByKey.set(page, initiatorByKey);
       this.#cdpListeners.set(page, cleanup);
     } catch (error) {
       if (listenerAttached) {
         cleanup();
       }
+      this.#initiators.delete(page);
+      this.#pendingInitiators.delete(page);
+      this.#cdpEnabledPages.delete(page);
       throw error;
     }
+  }
+
+  #claimPendingInitiator(
+    page: Page,
+    request: RequestWithNetworkMetadata,
+  ): RequestInitiator | undefined {
+    if (request[preCdpRequestSymbol] || request[cdpRequestIdSymbol]) {
+      return undefined;
+    }
+    const pendingByKey = this.#pendingInitiators.get(page);
+    if (!pendingByKey) {
+      return undefined;
+    }
+    let key: string;
+    try {
+      key = initiatorKey(request.url(), request.method());
+    } catch {
+      return undefined;
+    }
+    const queue = pendingByKey.get(key);
+    if (!queue || queue.length === 0) {
+      return undefined;
+    }
+    const entry = queue.shift()!;
+    if (queue.length === 0) {
+      pendingByKey.delete(key);
+    }
+    request[cdpRequestIdSymbol] = entry.requestId;
+    return entry.initiator;
   }
 
   protected override cleanupPageDestroyed(page: Page): void {
@@ -817,7 +903,8 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
     }
     this.#cdpListeners.delete(page);
     this.#initiators.delete(page);
-    this.#initiatorsByKey.delete(page);
+    this.#pendingInitiators.delete(page);
+    this.#cdpEnabledPages.delete(page);
     responseBodyBudget.delete(page);
   }
 
@@ -830,32 +917,20 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
 
   /**
    * Get the initiator info for a request.
-   * @param page The page the request belongs to
-   * @param request The HTTP request
-   * @returns The initiator info or undefined if not found
+   * Returns undefined if initiator collection was not active for this request
+   * or no 1:1 CDP correlation exists — never substitutes another request's
+   * initiator.
    */
   getInitiator(page: Page, request: HTTPRequest): RequestInitiator | undefined {
-    // Preferred: exact CDP requestId match (when the mapping won the race).
-    const requestId = this.getCdpRequestId(request);
-    const byId = requestId
-      ? this.#initiators.get(page)?.get(requestId)
-      : undefined;
-    if (byId) {
-      return byId;
-    }
-
-    // Fallback: URL+method correlation. The requestId mapping requires the
-    // Playwright request to already be in storage when the CDP event fires,
-    // which races against event delivery; this lookup is order-independent.
-    let url: string;
-    let method: string;
-    try {
-      url = request.url();
-      method = request.method();
-    } catch {
+    const req = request as RequestWithNetworkMetadata;
+    if (req[preCdpRequestSymbol]) {
       return undefined;
     }
-    return this.#initiatorsByKey.get(page)?.get(initiatorKey(url, method));
+    const requestId = this.getCdpRequestId(request);
+    if (requestId) {
+      return this.#initiators.get(page)?.get(requestId);
+    }
+    return this.#claimPendingInitiator(page, req);
   }
 
   /**
@@ -882,7 +957,13 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
   ): void {
     const navigations = this.storage.get(page) ?? [[]];
     const queue = navigations[0];
-    (withId as RequestWithNetworkMetadata)[responseBodyPageSymbol] = page;
+    const metadata = withId as RequestWithNetworkMetadata;
+    metadata[responseBodyPageSymbol] = page;
+    if (!this.#cdpEnabledPages.has(page)) {
+      metadata[preCdpRequestSymbol] = true;
+    } else {
+      this.#claimPendingInitiator(page, metadata);
+    }
     queue.push(withId);
     getResponseBodyState(page).retained.add(
       withId as RequestWithNetworkMetadata,
@@ -945,7 +1026,7 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
       navigations[0] = [];
     }
     this.#initiators.get(page)?.clear();
-    this.#initiatorsByKey.get(page)?.clear();
+    this.#pendingInitiators.get(page)?.clear();
 
     return {requestCount, reclaimedBytes};
   }

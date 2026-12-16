@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {DomFrameScope} from '../DebuggerContext.js';
+import type {Frame} from '../third_party/index.js';
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
 import {paginateOrThrow} from '../utils/pagination.js';
@@ -876,6 +878,35 @@ export const breakOnEvent = defineTool({
   },
 });
 
+function buildDomFrameScope(
+  mainFrame: Frame,
+  selectedFrame: Frame,
+): DomFrameScope | undefined {
+  if (selectedFrame === mainFrame) {
+    return undefined;
+  }
+  const childPath: number[] = [];
+  let cursor: Frame | null = selectedFrame;
+  while (cursor && cursor !== mainFrame) {
+    const parent: Frame | null = cursor.parentFrame();
+    if (!parent) {
+      break;
+    }
+    const idx = parent.childFrames().indexOf(cursor);
+    if (idx < 0) {
+      childPath.length = 0;
+      break;
+    }
+    childPath.unshift(idx);
+    cursor = parent;
+  }
+  return {
+    url: selectedFrame.url(),
+    name: selectedFrame.name(),
+    childPath,
+  };
+}
+
 /**
  * Set a DOM mutation breakpoint on one verified element.
  */
@@ -923,11 +954,15 @@ export const breakOnDom = defineTool({
     requireDebuggerEnabled(debugger_);
 
     const {selector, type, index} = request.params;
+    const page = context.getSelectedPage();
+    const frame = context.getSelectedFrame();
+    const frameScope = buildDomFrameScope(page.mainFrame(), frame);
     try {
       const {breakpoint, matchedCount} = await debugger_.setDOMBreakpoint(
         selector,
         type,
         index,
+        frameScope,
       );
       response.appendResponseLine(
         `DOM breakpoint ${breakpoint.id} set (${type} on ${selector}[${breakpoint.index}]; does not survive navigation).`,

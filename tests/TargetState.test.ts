@@ -106,7 +106,7 @@ test('TargetState attaches lazy debugger to pre-selected cross-origin iframe on 
   assert.equal(mainCdp.methods.includes('Debugger.enable'), false);
 });
 
-test('TargetState resets detached selected frame and re-attaches debugger to main page', async () => {
+test('TargetState invalidates detached selected frame instead of silently redirecting to main', async () => {
   const oopif = createFakeFrame('http://localhost:8080/oopif');
   const {page, main, frames, emitter} = createFakePage(
     'http://127.0.0.1:8080/host',
@@ -131,17 +131,77 @@ test('TargetState resets detached selected frame and re-attaches debugger to mai
   await targetState.ensureDebuggerAttached();
   assert.equal(targetState.getSelectedFrame(), oopif.frame);
 
-  // Simulate iframe detachment during page mutation / navigation.
+  // Simulate async iframe removal by page JS.
   oopif.detach();
   frames.splice(1, 1);
   emitter.emit('framedetached', oopif.frame);
 
-  assert.equal(targetState.getSelectedFrame(), main);
+  assert.throws(
+    () => targetState.getSelectedFrame(),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      (error as {code: string}).code === 'CONFLICT',
+  );
+  assert.equal(targetState.getSelectedFrameIfLive(), undefined);
 
-  // Next debugger ensure must automatically re-attach from dead OOPIF to main page.
-  await targetState.ensureDebuggerAttached();
+  // Explicit recovery restores main frame and re-attaches debugger.
+  await targetState.resetSelectedFrame();
+  assert.equal(targetState.getSelectedFrame(), main);
   assert.ok(oopifCdp.methods.includes('Debugger.disable'));
   assert.ok(mainCdp.methods.includes('Debugger.enable'));
+});
+
+test('TargetState resyncs debugger after page-initiated top-level navigation', async () => {
+  let currentUrl = 'http://127.0.0.1:8080/page1';
+  const emitter = new EventEmitter();
+  const main = {
+    url: () => currentUrl,
+    name: () => '',
+    isDetached: () => false,
+  } as unknown as Frame;
+  const page = {
+    url: () => currentUrl,
+    isClosed: () => false,
+    mainFrame: () => main,
+    frames: () => [main],
+    setDefaultTimeout: () => undefined,
+    setDefaultNavigationTimeout: () => undefined,
+    on: (event: string, listener: (...args: unknown[]) => void) => {
+      emitter.on(event, listener);
+    },
+    off: (event: string, listener: (...args: unknown[]) => void) => {
+      emitter.off(event, listener);
+    },
+    close: async () => undefined,
+  } as unknown as Page;
+  const mainCdp = createFakeCdpSession('main');
+  const debuggerContext = new DebuggerContext();
+  const targetState = new TargetState({
+    browserContext: {pages: () => [page]} as unknown as BrowserContext,
+    sessionProvider: {
+      getSession: async () => mainCdp.session,
+    } as never,
+    debuggerContext,
+    logger: (() => undefined) as unknown as Debugger,
+  });
+
+  await targetState.createPagesSnapshot();
+  await targetState.ensureDebuggerAttached();
+  const enablesBefore = mainCdp.methods.filter(
+    m => m === 'Debugger.enable',
+  ).length;
+
+  // Simulate page JS navigating itself (location.href = '/page2').
+  currentUrl = 'http://127.0.0.1:8080/page2';
+  emitter.emit('framenavigated', main);
+
+  // Next debugger ensure must resync scripts from the new document.
+  await targetState.ensureDebuggerAttached();
+  const enablesAfter = mainCdp.methods.filter(
+    m => m === 'Debugger.enable',
+  ).length;
+  assert.equal(enablesAfter, enablesBefore + 1);
 });
 
 test('TargetState prepareForNavigation switches OOPIF debugger to main page without disabling same-origin sessions', async () => {

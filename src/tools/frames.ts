@@ -55,7 +55,9 @@ export const listFrames = defineTool({
   handler: async (request, response, context) => {
     const page = context.getSelectedPage();
     const frames = page.frames();
-    const currentFrame = context.getSelectedFrame();
+    const currentFrame = context.getSelectedFrameIfLive
+      ? context.getSelectedFrameIfLive()
+      : context.getSelectedFrame();
 
     const paginated = paginateOrThrow(frames, {
       pageSize: request.params.pageSize,

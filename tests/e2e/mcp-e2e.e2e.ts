@@ -1204,4 +1204,183 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     const pagesAfterAlert = await callTool('list_pages', {});
     assert.equal(pagesAfterAlert.isError, false);
   });
+
+  await test('lifecycle integrity: initiator 1:1 pairing, detached frame guard, DOM bp removal/scope, and autonomous nav resync', async () => {
+    const waitForPaused = async (iterations = 25) => {
+      let info = await callTool('get_paused_info', {includeScopes: false});
+      for (
+        let i = 0;
+        i < iterations && info.structured?.data?.paused !== true;
+        i++
+      ) {
+        await new Promise(resolve => setTimeout(resolve, 40));
+        info = await callTool('get_paused_info', {includeScopes: false});
+      }
+      return info;
+    };
+
+    // #01: Two post-CDP requests to the exact same URL from different functions
+    // must keep their own 1:1 initiators without overwriting each other.
+    await callTool('clear_network_requests', {});
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        'async () => { async function secondFixture() { await fetch("/ran"); } async function thirdFixture() { await fetch("/ran"); } await secondFixture(); await thirdFixture(); return "done"; }',
+    });
+    const ranList = await callTool('list_network_requests', {
+      urlFilter: '/ran',
+    });
+    const ranReqs = (
+      ranList.structured?.data?.requests as Array<{reqid: number}>
+    ).sort((a, b) => a.reqid - b.reqid);
+    assert.equal(ranReqs.length, 2);
+
+    const init2 = await callTool('get_request_initiator', {
+      reqid: ranReqs[0].reqid,
+    });
+    const init3 = await callTool('get_request_initiator', {
+      reqid: ranReqs[1].reqid,
+    });
+    assert.match(init2.text, /secondFixture/);
+    assert.doesNotMatch(init2.text, /thirdFixture/);
+    assert.match(init3.text, /thirdFixture/);
+
+    // #03: Setting a second DOM breakpoint must NOT invalidate removal of the
+    // first, and duplicate registration must deduplicate to the same ID.
+    const domA1 = await callTool('break_on_dom', {
+      selector: '#out',
+      type: 'attribute-modified',
+    });
+    assert.equal(domA1.isError, false);
+    const domAId = domA1.structured?.data?.breakpointId as string;
+
+    const domADup = await callTool('break_on_dom', {
+      selector: '#out',
+      type: 'attribute-modified',
+    });
+    assert.equal(domADup.isError, false);
+    assert.equal(domADup.structured?.data?.breakpointId, domAId);
+
+    const domB = await callTool('break_on_dom', {
+      selector: '#act-btn',
+      type: 'attribute-modified',
+    });
+    assert.equal(domB.isError, false);
+    const domBId = domB.structured?.data?.breakpointId as string;
+
+    const remA = await callTool('remove_breakpoint', {
+      action: 'remove_dom',
+      breakpointId: domAId,
+    });
+    assert.equal(remA.isError, false);
+
+    // Mutating #out after removing domA MUST NOT pause Chrome!
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { document.getElementById("out").setAttribute("data-after-del", "1"); return "mutated"; }',
+    });
+    const pauseCheck = await callTool('get_paused_info', {
+      includeScopes: false,
+    });
+    assert.equal(pauseCheck.structured?.data?.paused, false);
+    await callTool('remove_breakpoint', {
+      action: 'remove_dom',
+      breakpointId: domBId,
+    });
+
+    // #04: Same-origin iframe DOM breakpoint targets the selected iframe's
+    // document, NOT the main document.
+    const framesList = await callTool('list_frames', {});
+    const sameOriginFrame = (
+      framesList.structured?.data?.frames as Array<{
+        frameIdx: number;
+        url: string;
+      }>
+    ).find(f => f.url.endsWith('/frame'));
+    assert.ok(sameOriginFrame);
+    await callTool('select_frame', {frameIdx: sameOriginFrame.frameIdx});
+
+    const iframeDomBp = await callTool('break_on_dom', {
+      selector: '#in-frame',
+      type: 'attribute-modified',
+    });
+    assert.equal(iframeDomBp.isError, false);
+    const iframeDomId = iframeDomBp.structured?.data?.breakpointId as string;
+
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { setTimeout(() => document.getElementById("in-frame").setAttribute("data-hit", "yes"), 30); return "scheduled"; }',
+    });
+    const iframePaused = await waitForPaused();
+    assert.equal(iframePaused.structured?.data?.paused, true);
+    assert.equal(iframePaused.structured?.data?.reason, 'DOM');
+    await callTool('pause_or_resume', {action: 'resume'});
+    await callTool('remove_breakpoint', {
+      action: 'remove_dom',
+      breakpointId: iframeDomId,
+    });
+
+    // #02: Async iframe removal by page JS invalidates frame selection instead
+    // of silently clicking the main page's #act-btn.
+    const clicksBefore = fixtureState.ranCount;
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => { window.frameElement?.remove(); return "removed"; }',
+    });
+    const clickAfterDetach = await callTool('click_element', {
+      selector: '#act-btn',
+    });
+    assert.equal(clickAfterDetach.isError, true);
+    assert.equal(clickAfterDetach.structured?.error?.code, 'CONFLICT');
+    assert.equal(fixtureState.ranCount, clicksBefore);
+
+    // Explicit recovery via select_frame(0) restores main frame.
+    const backMain = await callTool('select_frame', {frameIdx: 0});
+    assert.equal(backMain.isError, false);
+
+    // #05: Autonomous page-initiated navigation clears stale DOM breakpoints
+    // and resyncs scripts so old-page scripts do not linger in list_scripts.
+    await callTool('break_on_dom', {
+      selector: '#out',
+      type: 'attribute-modified',
+    });
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: `() => { window.location.href = '${baseUrl}/b'; return 'navigating'; }`,
+    });
+    // Wait until page URL actually reaches /b.
+    for (let i = 0; i < 40; i++) {
+      const ps = await callTool('list_pages', {});
+      const selectedPage = (
+        ps.structured?.data?.pages as Array<{url: string; selected: boolean}>
+      ).find(p => p.selected);
+      if (selectedPage?.url.endsWith('/b')) {
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+
+    const bpsAfterAutoNav = await callTool('list_breakpoints', {});
+    assert.equal(
+      (
+        bpsAfterAutoNav.structured?.data?.breakpoints as Array<{kind: string}>
+      ).some(b => b.kind === 'dom'),
+      false,
+    );
+    const scriptsAfterAutoNav = await callTool('list_scripts', {});
+    const urlsAfterAutoNav = (
+      scriptsAfterAutoNav.structured?.data?.scripts as Array<{
+        url: string | null;
+      }>
+    )
+      .map(s => s.url)
+      .filter((u): u is string => typeof u === 'string');
+    assert.equal(
+      urlsAfterAutoNav.some(u => u.endsWith('/bundle.js')),
+      false,
+      `Stale /bundle.js should not remain after autonomous nav, got: ${JSON.stringify(urlsAfterAutoNav)}`,
+    );
+  });
 });

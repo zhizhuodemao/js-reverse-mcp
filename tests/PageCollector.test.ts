@@ -530,6 +530,83 @@ test('getInitiator recovers via URL+method when the requestId mapping lost the r
   assert.equal(initiator?.stack?.callFrames[0].functionName, 'doFetch');
 });
 
+test('getInitiator never misattributes repeated URLs across pre-CDP and post-CDP requests', async () => {
+  const {page} = createFakePage();
+  const {session: cdp} = createFakeCdpSession();
+  const collector = new NetworkCollector(
+    {pages: () => [page]} as unknown as BrowserContext,
+    {getSession: async () => cdp} as unknown as CdpSessionProvider,
+  );
+  await collector.addPage(page);
+  const emitPage = (event: string, arg: unknown) =>
+    (page as unknown as {emit(e: string, a: unknown): void}).emit(event, arg);
+
+  // Request 1 fires BEFORE CDP Network.enable.
+  const req1 = createFakeRequest('https://x/same', {id: 'r1'});
+  emitPage('request', req1);
+  await collector.initCdp();
+  assert.equal(collector.getInitiator(page, req1), undefined);
+
+  // Request 2 fires AFTER CDP Network.enable with the exact same URL+method.
+  const req2 = createFakeRequest('https://x/same', {id: 'r2'});
+  emitPage('request', req2);
+  cdp.emit('Network.requestWillBeSent', {
+    requestId: 'cdp-2',
+    request: {url: 'https://x/same', method: 'POST'},
+    initiator: {
+      type: 'script',
+      stack: {
+        callFrames: [
+          {
+            functionName: 'secondFixture',
+            scriptId: '1',
+            url: 'https://x/app.js',
+            lineNumber: 2,
+            columnNumber: 1,
+          },
+        ],
+      },
+    },
+  });
+
+  // Request 3 fires AFTER Request 2 with the exact same URL+method.
+  const req3 = createFakeRequest('https://x/same', {id: 'r3'});
+  emitPage('request', req3);
+  cdp.emit('Network.requestWillBeSent', {
+    requestId: 'cdp-3',
+    request: {url: 'https://x/same', method: 'POST'},
+    initiator: {
+      type: 'script',
+      stack: {
+        callFrames: [
+          {
+            functionName: 'thirdFixture',
+            scriptId: '1',
+            url: 'https://x/app.js',
+            lineNumber: 3,
+            columnNumber: 1,
+          },
+        ],
+      },
+    },
+  });
+
+  assert.equal(
+    collector.getInitiator(page, req1),
+    undefined,
+    'pre-CDP request must stay undefined and never steal later initiators',
+  );
+  assert.equal(
+    collector.getInitiator(page, req2)?.stack?.callFrames[0].functionName,
+    'secondFixture',
+    'req2 must retain its own initiator after req3 arrives',
+  );
+  assert.equal(
+    collector.getInitiator(page, req3)?.stack?.callFrames[0].functionName,
+    'thirdFixture',
+  );
+});
+
 test('network CDP initialization is deduplicated and does not resolve before ready', async () => {
   const {page} = createFakePage();
   const enabled = Promise.withResolvers<void>();

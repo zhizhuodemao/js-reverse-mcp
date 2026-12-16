@@ -20,6 +20,7 @@ export interface PagesSnapshotContext {
   isPageSelected(page: Page): boolean;
   getSelectedPage(): Page;
   getSelectedFrame(): Frame;
+  getSelectedFrameIfLive?(): Frame | undefined;
 }
 
 export interface PageSnapshotEntry {
@@ -49,9 +50,11 @@ export async function readPagesSnapshot(
 
   let selectedFrameInfo: {url: string; name: string} | undefined;
   if (pages.length > 0) {
-    const selectedFrame = context.getSelectedFrame();
+    const selectedFrame = context.getSelectedFrameIfLive
+      ? context.getSelectedFrameIfLive()
+      : context.getSelectedFrame();
     const mainFrame = context.getSelectedPage().mainFrame();
-    if (selectedFrame !== mainFrame) {
+    if (selectedFrame && selectedFrame !== mainFrame) {
       selectedFrameInfo = {
         url: selectedFrame.url(),
         name: selectedFrame.name(),

@@ -34,6 +34,11 @@ interface AttachedDebuggerTarget {
   session: CDPSession;
 }
 
+export type FrameSelection =
+  | {kind: 'main'}
+  | {kind: 'child'; frame: Frame}
+  | {kind: 'invalidated'; reason: string};
+
 function isFrameDetached(frame: Frame): boolean {
   return typeof frame.isDetached === 'function' && frame.isDetached();
 }
@@ -43,6 +48,11 @@ function pageContainsFrame(page: Page, frame: Frame): boolean {
     return true;
   }
   return page.frames().includes(frame);
+}
+
+function stripUrlHash(url: string): string {
+  const idx = url.indexOf('#');
+  return idx >= 0 ? url.slice(0, idx) : url;
 }
 
 /**
@@ -60,8 +70,11 @@ export class TargetState {
 
   #pages: Page[] = [];
   #selectedPage?: Page;
-  #selectedFrame?: Frame;
+  #frameSelection: FrameSelection = {kind: 'main'};
   #attachedDebugger?: AttachedDebuggerTarget;
+  #lastMainFrameDocUrl?: string;
+  #managedNavigationDepth = 0;
+  #debuggerNeedsResync = false;
 
   constructor(options: TargetStateOptions) {
     this.#browserContext = options.browserContext;
@@ -72,9 +85,39 @@ export class TargetState {
     this.#onPageUnbound = options.onPageUnbound;
   }
 
+  #markUnmanagedDocumentNavigation(): void {
+    this.#debuggerContext.clearDOMBreakpoints();
+    if (this.#debuggerContext.isEnabled()) {
+      this.#debuggerNeedsResync = true;
+    }
+    if (this.#frameSelection.kind === 'child') {
+      const page = this.#selectedPage;
+      if (
+        !page ||
+        isFrameDetached(this.#frameSelection.frame) ||
+        !pageContainsFrame(page, this.#frameSelection.frame)
+      ) {
+        this.#frameSelection = {
+          kind: 'invalidated',
+          reason: 'The selected iframe was detached during page navigation.',
+        };
+      }
+    }
+  }
+
   #onFrameDetached = (frame: Frame): void => {
-    if (this.#selectedFrame === frame) {
-      this.#selectedFrame = undefined;
+    if (
+      this.#frameSelection.kind === 'child' &&
+      this.#frameSelection.frame === frame
+    ) {
+      if (this.#managedNavigationDepth > 0) {
+        this.#frameSelection = {kind: 'main'};
+      } else {
+        this.#frameSelection = {
+          kind: 'invalidated',
+          reason: 'The selected iframe was detached by the page.',
+        };
+      }
     }
     if (this.#attachedDebugger?.frame === frame) {
       this.#attachedDebugger = undefined;
@@ -86,12 +129,28 @@ export class TargetState {
     if (!page || frame !== page.mainFrame()) {
       return;
     }
+    const nextDocUrl = stripUrlHash(frame.url());
+    const prevDocUrl = this.#lastMainFrameDocUrl;
+    this.#lastMainFrameDocUrl = nextDocUrl;
+
+    if (this.#managedNavigationDepth > 0) {
+      return;
+    }
+
+    if (prevDocUrl !== undefined && nextDocUrl !== prevDocUrl) {
+      this.#markUnmanagedDocumentNavigation();
+      return;
+    }
+
     if (
-      this.#selectedFrame &&
-      (isFrameDetached(this.#selectedFrame) ||
-        !pageContainsFrame(page, this.#selectedFrame))
+      this.#frameSelection.kind === 'child' &&
+      (isFrameDetached(this.#frameSelection.frame) ||
+        !pageContainsFrame(page, this.#frameSelection.frame))
     ) {
-      this.#selectedFrame = undefined;
+      this.#frameSelection = {
+        kind: 'invalidated',
+        reason: 'The selected iframe was detached by the page.',
+      };
     }
     if (
       this.#attachedDebugger?.frame &&
@@ -102,15 +161,30 @@ export class TargetState {
     }
   };
 
+  #onDomContentLoaded = (): void => {
+    const page = this.#selectedPage;
+    if (!page) {
+      return;
+    }
+    this.#lastMainFrameDocUrl = stripUrlHash(page.url());
+    if (this.#managedNavigationDepth > 0) {
+      return;
+    }
+    this.#markUnmanagedDocumentNavigation();
+  };
+
   #bindPage(page: Page): void {
+    this.#lastMainFrameDocUrl = stripUrlHash(page.url());
     page.on('framedetached', this.#onFrameDetached);
     page.on('framenavigated', this.#onFrameNavigated);
+    page.on('domcontentloaded', this.#onDomContentLoaded);
     this.#onPageBound?.(page);
   }
 
   #unbindPage(page: Page): void {
     page.off('framedetached', this.#onFrameDetached);
     page.off('framenavigated', this.#onFrameNavigated);
+    page.off('domcontentloaded', this.#onDomContentLoaded);
     this.#onPageUnbound?.(page);
   }
 
@@ -150,33 +224,67 @@ export class TargetState {
   }
 
   /**
-   * Returns the selected frame if it is still attached to the selected page;
-   * otherwise resets frame selection back to the main frame so callers never
-   * operate on a detached frame handle.
+   * Returns the live selected frame. If a previously selected child iframe was
+   * detached asynchronously by the page, throws CONFLICT instead of silently
+   * redirecting side-effecting operations onto the main page.
    */
   getSelectedFrame(): Frame {
     const page = this.getSelectedPage();
-    if (this.#selectedFrame) {
-      if (
-        isFrameDetached(this.#selectedFrame) ||
-        !pageContainsFrame(page, this.#selectedFrame)
-      ) {
-        this.#selectedFrame = undefined;
-      } else {
-        return this.#selectedFrame;
+    if (this.#frameSelection.kind === 'invalidated') {
+      throw new ToolError(
+        'CONFLICT',
+        `${this.#frameSelection.reason} Call select_frame(frameIdx=0) to target the main frame or list_frames to choose a live frame.`,
+      );
+    }
+    if (this.#frameSelection.kind === 'child') {
+      const frame = this.#frameSelection.frame;
+      if (isFrameDetached(frame) || !pageContainsFrame(page, frame)) {
+        this.#frameSelection = {
+          kind: 'invalidated',
+          reason: 'The selected iframe was detached by the page.',
+        };
+        throw new ToolError(
+          'CONFLICT',
+          `${this.#frameSelection.reason} Call select_frame(frameIdx=0) to target the main frame or list_frames to choose a live frame.`,
+        );
       }
+      return frame;
+    }
+    return page.mainFrame();
+  }
+
+  /**
+   * Non-throwing selected-frame reader for recovery/listing tools (list_pages,
+   * list_frames). Returns undefined if the previously selected child frame is
+   * invalidated.
+   */
+  getSelectedFrameIfLive(): Frame | undefined {
+    const page = this.getSelectedPage();
+    if (this.#frameSelection.kind === 'invalidated') {
+      return undefined;
+    }
+    if (this.#frameSelection.kind === 'child') {
+      const frame = this.#frameSelection.frame;
+      if (isFrameDetached(frame) || !pageContainsFrame(page, frame)) {
+        this.#frameSelection = {
+          kind: 'invalidated',
+          reason: 'The selected iframe was detached by the page.',
+        };
+        return undefined;
+      }
+      return frame;
     }
     return page.mainFrame();
   }
 
   /**
    * Returns the selected child frame if one is active and live, or undefined
-   * when the main frame is selected.
+   * when the main frame is selected or the child frame is invalidated.
    */
   getSelectedChildFrame(): Frame | undefined {
     const page = this.getSelectedPage();
-    const frame = this.getSelectedFrame();
-    return frame === page.mainFrame() ? undefined : frame;
+    const frame = this.getSelectedFrameIfLive();
+    return frame && frame !== page.mainFrame() ? frame : undefined;
   }
 
   async createPagesSnapshot(): Promise<Page[]> {
@@ -193,8 +301,10 @@ export class TargetState {
           this.#unbindPage(this.#selectedPage);
         }
         this.#selectedPage = undefined;
-        this.#selectedFrame = undefined;
+        this.#frameSelection = {kind: 'main'};
         this.#attachedDebugger = undefined;
+        this.#lastMainFrameDocUrl = undefined;
+        this.#debuggerNeedsResync = false;
       }
     }
 
@@ -274,6 +384,7 @@ export class TargetState {
       await this.#debuggerContext.restoreEventListenerBreakpoints();
       await this.#debuggerContext.restorePauseOnExceptions();
       this.#attachedDebugger = {page, frame, session: client};
+      this.#debuggerNeedsResync = false;
     } catch (error) {
       this.#attachedDebugger = undefined;
       this.#logger('Failed to initialize debugger context', error);
@@ -284,7 +395,8 @@ export class TargetState {
   /**
    * Ensures DebuggerContext is enabled and attached to the currently selected
    * (page, frame) target. Safe and cheap to call on every debugger tool call:
-   * when already attached to the current target, performs zero CDP calls.
+   * when already attached to the current target and no unmanaged document
+   * navigation occurred, performs zero CDP calls.
    */
   async ensureDebuggerAttached(): Promise<void> {
     if (!this.#selectedPage) {
@@ -292,6 +404,11 @@ export class TargetState {
     }
     const page = this.getSelectedPage();
     const childFrame = this.getSelectedChildFrame();
+
+    if (this.#debuggerNeedsResync && !this.#debuggerContext.isPaused()) {
+      await this.#attachDebuggerToTarget(page, childFrame, {forceReinit: true});
+      return;
+    }
 
     if (
       this.#debuggerContext.isEnabled() &&
@@ -323,12 +440,13 @@ export class TargetState {
     options: {isDebuggerInitialized?: boolean} = {},
   ): Promise<void> {
     const oldPage = this.#selectedPage;
-    const oldFrame = this.#selectedFrame;
+    const oldSelection = this.#frameSelection;
     if (oldPage) {
       this.#unbindPage(oldPage);
     }
     this.#selectedPage = newPage;
-    this.#selectedFrame = undefined;
+    this.#frameSelection = {kind: 'main'};
+    this.#debuggerNeedsResync = false;
     this.#bindPage(newPage);
     try {
       this.#setSelectedPageTimeouts(newPage);
@@ -341,8 +459,13 @@ export class TargetState {
       this.#unbindPage(newPage);
       if (oldPage && !oldPage.isClosed()) {
         this.#selectedPage = oldPage;
-        this.#selectedFrame =
-          oldFrame && !isFrameDetached(oldFrame) ? oldFrame : undefined;
+        this.#frameSelection =
+          oldSelection.kind === 'child' && isFrameDetached(oldSelection.frame)
+            ? {
+                kind: 'invalidated',
+                reason: 'The selected iframe was detached by the page.',
+              }
+            : oldSelection;
         this.#bindPage(oldPage);
         this.#setSelectedPageTimeouts(oldPage);
       }
@@ -370,14 +493,37 @@ export class TargetState {
         {retryable: true},
       );
     }
-    this.#selectedFrame = desiredFrame;
+    this.#frameSelection = desiredFrame
+      ? {kind: 'child', frame: desiredFrame}
+      : {kind: 'main'};
   }
 
   async resetSelectedFrame(): Promise<void> {
     const page = this.getSelectedPage();
-    this.#selectedFrame = undefined;
+    this.#frameSelection = {kind: 'main'};
     if (this.#debuggerContext.isEnabled()) {
       await this.#attachDebuggerToTarget(page, undefined);
+    }
+  }
+
+  /**
+   * Runs a managed top-level navigation (`navigate_page`), suppressing
+   * unmanaged-navigation resync flags while resetting any selected child frame
+   * back to the main frame and clearing stale scripts beforehand.
+   */
+  async runManagedNavigation<T>(action: () => Promise<T>): Promise<T> {
+    await this.prepareForNavigation();
+    this.#managedNavigationDepth++;
+    try {
+      return await action();
+    } finally {
+      this.#managedNavigationDepth = Math.max(
+        0,
+        this.#managedNavigationDepth - 1,
+      );
+      if (this.#selectedPage && !this.#selectedPage.isClosed()) {
+        this.#lastMainFrameDocUrl = stripUrlHash(this.#selectedPage.url());
+      }
     }
   }
 
@@ -389,8 +535,9 @@ export class TargetState {
    */
   async prepareForNavigation(): Promise<void> {
     const page = this.getSelectedPage();
-    const hadChildFrame = this.#selectedFrame !== undefined;
-    this.#selectedFrame = undefined;
+    const hadChildFrame = this.#frameSelection.kind !== 'main';
+    this.#frameSelection = {kind: 'main'};
+    this.#debuggerNeedsResync = false;
 
     if (!this.#debuggerContext.isEnabled()) {
       return;
@@ -409,6 +556,8 @@ export class TargetState {
       this.#unbindPage(this.#selectedPage);
     }
     this.#attachedDebugger = undefined;
-    this.#selectedFrame = undefined;
+    this.#frameSelection = {kind: 'main'};
+    this.#lastMainFrameDocUrl = undefined;
+    this.#debuggerNeedsResync = false;
   }
 }

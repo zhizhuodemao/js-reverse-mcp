@@ -36,10 +36,16 @@ export interface EventBreakpointInfo {
 
 export interface DomBreakpointInfo {
   id: string;
-  nodeId: number;
+  backendNodeId: number;
   selector: string;
   index: number;
   type: DomBreakpointType;
+}
+
+export interface DomFrameScope {
+  url: string;
+  name: string;
+  childPath: number[];
 }
 
 export interface BreakpointInfo {
@@ -982,7 +988,11 @@ export class DebuggerContext {
   clearScripts(): void {
     this.#scripts.clear();
     this.#urlToScripts.clear();
-    // DOM nodeIds belong to the previous document and cannot survive navigation.
+    // DOM nodes belong to the previous document and cannot survive navigation.
+    this.#domBreakpoints.clear();
+  }
+
+  clearDOMBreakpoints(): void {
     this.#domBreakpoints.clear();
   }
 
@@ -1189,21 +1199,126 @@ export class DebuggerContext {
     }
   }
 
+  async #resolveDomDocumentRootNodeId(
+    frameScope?: DomFrameScope,
+  ): Promise<number> {
+    if (!this.#client) {
+      throw new Error('Debugger not enabled');
+    }
+    const doc = (await this.#client.send('DOM.getDocument', {
+      depth: 0,
+    })) as {root: {nodeId: number}};
+    if (!frameScope) {
+      return doc.root.nodeId;
+    }
+
+    interface FrameTreeNode {
+      frame: {id: string; url: string; name?: string};
+      childFrames?: FrameTreeNode[];
+    }
+    const treeResp = (await this.#client.send('Page.getFrameTree')) as {
+      frameTree: FrameTreeNode;
+    };
+    const rootTree = treeResp.frameTree;
+
+    // If this CDP session is already an OOPIF target, its root frame IS the
+    // selected iframe's own document.
+    if (
+      (!rootTree.childFrames || rootTree.childFrames.length === 0) &&
+      rootTree.frame.url === frameScope.url
+    ) {
+      return doc.root.nodeId;
+    }
+
+    let targetNode: FrameTreeNode | undefined = rootTree;
+    for (const childIdx of frameScope.childPath) {
+      targetNode = targetNode?.childFrames?.[childIdx];
+    }
+    if (
+      !targetNode ||
+      targetNode === rootTree ||
+      (frameScope.url && targetNode.frame.url !== frameScope.url)
+    ) {
+      // Fallback: breadth-first search by exact (url, name) if frame order shifted.
+      const queue: FrameTreeNode[] = [...(rootTree.childFrames ?? [])];
+      targetNode = undefined;
+      while (queue.length > 0) {
+        const candidate = queue.shift()!;
+        if (
+          candidate.frame.url === frameScope.url &&
+          (candidate.frame.name ?? '') === frameScope.name
+        ) {
+          targetNode = candidate;
+          break;
+        }
+        if (candidate.childFrames) {
+          queue.push(...candidate.childFrames);
+        }
+      }
+    }
+
+    if (!targetNode) {
+      throw new ToolError(
+        'CONFLICT',
+        'Could not resolve the selected iframe document in the current debugger session.',
+        {retryable: true},
+      );
+    }
+
+    const owner = (await this.#client.send('DOM.getFrameOwner', {
+      frameId: targetNode.frame.id,
+    })) as {backendNodeId?: number; nodeId?: number};
+    if (!owner.backendNodeId && !owner.nodeId) {
+      throw new ToolError(
+        'CONFLICT',
+        'Could not resolve owner node for the selected iframe.',
+        {retryable: true},
+      );
+    }
+    const described = (await this.#client.send('DOM.describeNode', {
+      ...(owner.backendNodeId
+        ? {backendNodeId: owner.backendNodeId}
+        : {nodeId: owner.nodeId}),
+      depth: 1,
+    })) as {
+      node?: {contentDocument?: {backendNodeId?: number; nodeId?: number}};
+    };
+    const contentDoc = described.node?.contentDocument;
+    if (!contentDoc?.backendNodeId) {
+      throw new ToolError(
+        'CONFLICT',
+        'The selected iframe does not expose an accessible contentDocument in this debugger session.',
+      );
+    }
+    const pushed = (await this.#client.send(
+      'DOM.pushNodesByBackendIdsToFrontend',
+      {backendNodeIds: [contentDoc.backendNodeId]},
+    )) as {nodeIds: number[]};
+    const iframeDocNodeId = pushed.nodeIds[0];
+    if (!iframeDocNodeId) {
+      throw new ToolError(
+        'CONFLICT',
+        'Failed to materialize the selected iframe document node.',
+        {retryable: true},
+      );
+    }
+    return iframeDocNodeId;
+  }
+
   async setDOMBreakpoint(
     selector: string,
     type: DomBreakpointType,
     explicitIndex?: number,
+    frameScope?: DomFrameScope,
   ): Promise<{breakpoint: DomBreakpointInfo; matchedCount: number}> {
     if (!this.#client) {
       throw new Error('Debugger not enabled');
     }
 
     await this.#client.send('DOM.enable');
-    const doc = (await this.#client.send('DOM.getDocument', {
-      depth: 0,
-    })) as {root: {nodeId: number}};
+    const rootNodeId = await this.#resolveDomDocumentRootNodeId(frameScope);
     const queried = (await this.#client.send('DOM.querySelectorAll', {
-      nodeId: doc.root.nodeId,
+      nodeId: rootNodeId,
       selector,
     })) as {nodeIds: number[]};
 
@@ -1229,17 +1344,29 @@ export class DebuggerContext {
     }
 
     const nodeId = queried.nodeIds[index]!;
-    await this.#client.send('DOMDebugger.setDOMBreakpoint', {nodeId, type});
+    const described = (await this.#client.send('DOM.describeNode', {
+      nodeId,
+    })) as {node: {backendNodeId: number}};
+    const backendNodeId = described.node.backendNodeId;
 
-    // Deduplicate identical (nodeId, type) entries if re-registered.
+    // Deduplicate by document-stable backendNodeId (not volatile nodeId, which
+    // Chromium invalidates on every DOM.getDocument call).
     for (const existing of this.#domBreakpoints.values()) {
-      if (existing.nodeId === nodeId && existing.type === type) {
+      if (existing.backendNodeId === backendNodeId && existing.type === type) {
         return {breakpoint: existing, matchedCount: count};
       }
     }
 
+    await this.#client.send('DOMDebugger.setDOMBreakpoint', {nodeId, type});
+
     const id = `dom-${this.#nextDomBreakpointId()}`;
-    const breakpoint: DomBreakpointInfo = {id, nodeId, selector, index, type};
+    const breakpoint: DomBreakpointInfo = {
+      id,
+      backendNodeId,
+      selector,
+      index,
+      type,
+    };
     this.#domBreakpoints.set(id, breakpoint);
     return {breakpoint, matchedCount: count};
   }
@@ -1252,14 +1379,33 @@ export class DebuggerContext {
     if (!entry) {
       throw new ToolError('NOT_FOUND', `DOM breakpoint "${id}" was not found.`);
     }
+
+    await this.#client.send('DOM.enable');
+    await this.#client.send('DOM.getDocument', {depth: 0});
+
+    let freshNodeId = 0;
     try {
+      const pushed = (await this.#client.send(
+        'DOM.pushNodesByBackendIdsToFrontend',
+        {backendNodeIds: [entry.backendNodeId]},
+      )) as {nodeIds: number[]};
+      freshNodeId = pushed.nodeIds[0] ?? 0;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!/No node|Could not find node/i.test(msg)) {
+        throw error;
+      }
+    }
+
+    if (freshNodeId > 0) {
+      // Do NOT swallow errors when the node is still alive — otherwise the
+      // browser keeps pausing while MCP claims the breakpoint was removed.
       await this.#client.send('DOMDebugger.removeDOMBreakpoint', {
-        nodeId: entry.nodeId,
+        nodeId: freshNodeId,
         type: entry.type,
       });
-    } catch {
-      // Node may already have been detached or document navigated.
     }
+
     this.#domBreakpoints.delete(id);
     return entry;
   }

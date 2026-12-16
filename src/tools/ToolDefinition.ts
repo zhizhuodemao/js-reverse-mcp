@@ -176,6 +176,7 @@ export type Context = Readonly<{
   closePage(pageIdx: number): Promise<void>;
   selectPage(page: Page): Promise<void>;
   prepareForNavigation(): Promise<void>;
+  runManagedNavigation<T>(action: () => Promise<T>): Promise<T>;
   stopPageLoading(page: Page): Promise<void>;
   terminateExecution(): Promise<void>;
   addInitScript(source: string, name?: string): Promise<InitScriptEntry>;
@@ -261,8 +262,13 @@ export type Context = Readonly<{
   ): TrafficSummary | undefined;
   /**
    * Get the currently selected frame (or main frame if none selected).
+   * Throws CONFLICT if a previously selected child iframe was detached.
    */
   getSelectedFrame(): Frame;
+  /**
+   * Non-throwing selected-frame reader for inspection/recovery tools.
+   */
+  getSelectedFrameIfLive?(): Frame | undefined;
   /**
    * Select a specific frame for code execution.
    * Also reinitializes the debugger for the frame's CDP session.

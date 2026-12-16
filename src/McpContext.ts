@@ -227,6 +227,17 @@ export class McpContext implements Context {
     }
   }
 
+  async runManagedNavigation<T>(action: () => Promise<T>): Promise<T> {
+    try {
+      return await this.#targetState.runManagedNavigation(action);
+    } catch (error) {
+      if (!this.#debuggerContext.isEnabled()) {
+        this.#initializedCapabilities.delete('debugger');
+      }
+      throw error;
+    }
+  }
+
   static async from(browserContext: BrowserContext, logger: Debugger) {
     const context = new McpContext(browserContext, logger);
     await context.#init();
@@ -510,6 +521,10 @@ export class McpContext implements Context {
 
   getSelectedFrame(): Frame {
     return this.#targetState.getSelectedFrame();
+  }
+
+  getSelectedFrameIfLive(): Frame | undefined {
+    return this.#targetState.getSelectedFrameIfLive();
   }
 
   async selectFrame(frame: Frame): Promise<void> {
