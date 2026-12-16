@@ -395,13 +395,10 @@ export class McpContext implements Context {
     return [...(this.#blockedUrls.get(page) ?? [])];
   }
 
-  async emulateDevice(
+  async #applyEmulationOverrides(
+    session: Awaited<ReturnType<CdpSessionProvider['getSession']>>,
     options: DeviceEmulationOptions,
-  ): Promise<DeviceEmulationState> {
-    const page = this.getSelectedPage();
-    const session = await this.sessionProvider.getSession(page);
-    const prev = this.#deviceEmulation.get(page) ?? {active: false};
-
+  ): Promise<void> {
     if (options.width !== undefined && options.height !== undefined) {
       await session.send('Emulation.setDeviceMetricsOverride', {
         width: options.width,
@@ -445,22 +442,64 @@ export class McpContext implements Context {
         timezoneId: options.timezoneId,
       });
     }
+  }
 
+  async #clearEmulationOverrides(
+    session: Awaited<ReturnType<CdpSessionProvider['getSession']>>,
+  ): Promise<void> {
+    await session
+      .send('Emulation.clearDeviceMetricsOverride')
+      .catch(() => undefined);
+    await session
+      .send('Emulation.setTouchEmulationEnabled', {enabled: false})
+      .catch(() => undefined);
+    await session
+      .send('Emulation.setUserAgentOverride', {userAgent: ''})
+      .catch(() => undefined);
+    await session
+      .send('Emulation.setLocaleOverride', {})
+      .catch(() => undefined);
+    await session
+      .send('Emulation.setTimezoneOverride', {timezoneId: ''})
+      .catch(() => undefined);
+  }
+
+  async emulateDevice(
+    options: DeviceEmulationOptions,
+  ): Promise<DeviceEmulationState> {
+    const page = this.getSelectedPage();
+    const session = await this.sessionProvider.getSession(page);
+    const prev = this.#deviceEmulation.get(page);
+
+    try {
+      await this.#applyEmulationOverrides(session, options);
+    } catch (error) {
+      // Roll back partial overrides so browser state matches #deviceEmulation.
+      await this.#clearEmulationOverrides(session);
+      if (prev?.active) {
+        await this.#applyEmulationOverrides(session, prev).catch(
+          () => undefined,
+        );
+      }
+      throw error;
+    }
+
+    const base = prev ?? {active: false};
     const next: DeviceEmulationState = {
       active: true,
-      preset: options.preset ?? prev.preset,
-      width: options.width ?? prev.width,
-      height: options.height ?? prev.height,
+      preset: options.preset ?? base.preset,
+      width: options.width ?? base.width,
+      height: options.height ?? base.height,
       deviceScaleFactor:
         options.width !== undefined
           ? (options.deviceScaleFactor ?? 2)
-          : prev.deviceScaleFactor,
+          : base.deviceScaleFactor,
       mobile:
-        options.width !== undefined ? (options.mobile ?? true) : prev.mobile,
-      hasTouch: options.hasTouch ?? prev.hasTouch,
-      userAgent: options.userAgent ?? prev.userAgent,
-      locale: options.locale ?? prev.locale,
-      timezoneId: options.timezoneId ?? prev.timezoneId,
+        options.width !== undefined ? (options.mobile ?? true) : base.mobile,
+      hasTouch: options.hasTouch ?? base.hasTouch,
+      userAgent: options.userAgent ?? base.userAgent,
+      locale: options.locale ?? base.locale,
+      timezoneId: options.timezoneId ?? base.timezoneId,
     };
     this.#deviceEmulation.set(page, next);
     return {...next};
@@ -469,15 +508,7 @@ export class McpContext implements Context {
   async resetDeviceEmulation(): Promise<void> {
     const page = this.getSelectedPage();
     const session = await this.sessionProvider.getSession(page);
-    await session.send('Emulation.clearDeviceMetricsOverride');
-    await session.send('Emulation.setTouchEmulationEnabled', {enabled: false});
-    await session.send('Emulation.setUserAgentOverride', {userAgent: ''});
-    await session
-      .send('Emulation.setLocaleOverride', {})
-      .catch(() => undefined);
-    await session
-      .send('Emulation.setTimezoneOverride', {timezoneId: ''})
-      .catch(() => undefined);
+    await this.#clearEmulationOverrides(session);
     this.#deviceEmulation.delete(page);
   }
 

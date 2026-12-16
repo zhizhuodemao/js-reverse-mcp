@@ -169,6 +169,45 @@ test('executeTool fails loudly when structured output violates outputSchema', as
   );
 });
 
+test('executeTool aborts before running write handler when ensureCapabilities times out', async () => {
+  let writeCalls = 0;
+  const tool = createTool({
+    name: 'write_after_cap',
+    annotations: {
+      category: ToolCategory.DEBUGGING,
+      readOnlyHint: false,
+    },
+    capabilities: ['debugger'],
+    handler: async () => {
+      writeCalls++;
+    },
+  });
+
+  const result = await executeTool(
+    tool,
+    {},
+    {
+      mutex: new Mutex(),
+      defaultTimeoutMs: 20,
+      getContext: async () =>
+        ({
+          getSelectedPage: () => ({url: () => 'https://example.test/'}),
+          ensureCapabilities: async () => {
+            await new Promise(resolve => setTimeout(resolve, 80));
+          },
+        }) as unknown as Context,
+    },
+  );
+
+  assert.equal(writeCalls, 0, 'handler must not run after capability timeout');
+  assert.equal(result.isError, true);
+  assert.equal(
+    (result.structuredContent as {error: {code: string; retryable: boolean}})
+      .error.code,
+    'TIMEOUT',
+  );
+});
+
 test('executeTool skips selected-page URL guard for page recovery tools', async () => {
   const checkedUrls: string[] = [];
   const tool = createTool({

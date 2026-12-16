@@ -1245,6 +1245,76 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.doesNotMatch(init2.text, /thirdFixture/);
     assert.match(init3.text, /thirdFixture/);
 
+    // #11: Initiator text line numbers and structured callFrame lineNumbers
+    // must both be 1-based and match each other.
+    const init2Stack = (
+      init2.structured?.data?.initiator as {
+        stack?: {callFrames: Array<{lineNumber: number; columnNumber: number}>};
+      }
+    )?.stack;
+    assert.ok(init2Stack && init2Stack.callFrames.length > 0);
+    const firstFrame = init2Stack.callFrames[0];
+    assert.match(
+      init2.text,
+      new RegExp(`:${firstFrame.lineNumber}:${firstFrame.columnNumber}`),
+    );
+
+    // #09: fill_element(clear=false) appends after existing text even if the
+    // input currently has an active text selection.
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { const inp = document.createElement("input"); inp.id = "sel-inp"; inp.value = "hello"; document.body.appendChild(inp); inp.focus(); inp.select(); return inp.value; }',
+    });
+    const appendRes = await callTool('fill_element', {
+      selector: '#sel-inp',
+      value: '-world',
+      clear: false,
+    });
+    assert.equal(appendRes.isError, false);
+    const appendVal = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => document.getElementById("sel-inp")?.value',
+    });
+    assert.equal(appendVal.structured?.data?.value, 'hello-world');
+
+    // #12: search_in_sources rejects invalid regex and centers regex preview
+    // around actual match on minified /bundle.js.
+    const badRegex = await callTool('search_in_sources', {
+      query: '[unclosed',
+      isRegex: true,
+    });
+    assert.equal(badRegex.isError, true);
+    assert.equal(badRegex.structured?.error?.code, 'INVALID_ARGUMENT');
+
+    const regexSearch = await callTool('search_in_sources', {
+      query: 'markerFixture\\d+',
+      isRegex: true,
+      urlFilter: 'bundle.js',
+      maxLineLength: 80,
+    });
+    assert.equal(regexSearch.isError, false);
+    const regexMatches = regexSearch.structured?.data?.matches as Array<{
+      lineContent: string;
+    }>;
+    assert.equal(regexMatches.length, 1);
+    assert.match(regexMatches[0].lineContent, /markerFixture42/);
+
+    // #08: emulate_device failure (invalid timezoneId) rolls back earlier
+    // overrides so the browser does not retain a half-applied mobile UA.
+    const badEmu = await callTool('emulate_device', {
+      preset: 'iphone',
+      timezoneId: 'Not/A_Real_Zone',
+    });
+    assert.equal(badEmu.isError, true);
+    const uaAfterBadEmu = await callTool('evaluate_script', {
+      function: '() => navigator.userAgent',
+    });
+    assert.doesNotMatch(
+      String(uaAfterBadEmu.structured?.data?.value),
+      /iPhone/,
+    );
+
     // #03: Setting a second DOM breakpoint must NOT invalidate removal of the
     // first, and duplicate registration must deduplicate to the same ID.
     const domA1 = await callTool('break_on_dom', {

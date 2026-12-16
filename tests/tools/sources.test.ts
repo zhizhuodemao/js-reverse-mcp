@@ -46,6 +46,59 @@ test('search_in_sources centers structured previews around matches in minified l
   assert.ok(match.lineContent.length <= params.maxLineLength + 6);
 });
 
+test('search_in_sources rejects invalid regex and centers regex previews on long lines', async () => {
+  await assert.rejects(
+    searchInSources.handler(
+      {
+        params: zod.object(searchInSources.schema).parse({
+          query: '[unclosed',
+          isRegex: true,
+        }),
+      },
+      {appendResponseLine: () => undefined} as never,
+      {debuggerContext: {isEnabled: () => true}} as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+  );
+
+  const structured: Record<string, unknown> = {};
+  const longLine = `${'a'.repeat(600)}regexToken99${'b'.repeat(600)}`;
+  const params = zod.object(searchInSources.schema).parse({
+    query: 'regexToken\\d+',
+    isRegex: true,
+    maxLineLength: 80,
+  });
+
+  await searchInSources.handler(
+    {params},
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (value: Record<string, unknown>) =>
+        Object.assign(structured, value),
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        searchInScripts: async () => ({
+          query: params.query,
+          matches: [
+            {
+              scriptId: 's-1',
+              url: 'https://example.test/min.js',
+              lineNumber: 0,
+              lineContent: longLine,
+            },
+          ],
+        }),
+      },
+    } as never,
+  );
+
+  const [match] = structured.matches as Array<{lineContent: string}>;
+  assert.match(match.lineContent, /regexToken99/);
+});
+
 test('get_script_source populates structured preview metadata on the 4000/4001-char line boundary', async () => {
   const exact4000 = `//${'a'.repeat(3998)}`;
   const exact4001 = `//${'b'.repeat(3999)}`;

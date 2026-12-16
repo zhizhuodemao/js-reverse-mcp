@@ -37,7 +37,7 @@ function delay(ms: number): Promise<void> {
 }
 
 function throwNavigationFailure(error: unknown): never {
-  const normalized = normalizeToolError(error);
+  const normalized = normalizeToolError(error, {readOnly: false});
   if (normalized.code !== 'INTERNAL') {
     throw normalized;
   }
@@ -385,7 +385,15 @@ export const navigatePage = defineTool({
     } else if (result.status === 'paused' || debugger_.isPaused()) {
       response.appendResponseLine(navSpec.pausedLine);
     } else {
-      await rebuildScriptsAfterNavigationFailure(context, debugger_);
+      const normalizedErr = normalizeToolError(result.error, {
+        readOnly: false,
+      });
+      // Do not block waiting on Debugger.disable/enable while a timed-out
+      // navigation is still in flight in the browser renderer; TargetState
+      // resyncs scripts once the document settles.
+      if (normalizedErr.code !== 'TIMEOUT') {
+        await rebuildScriptsAfterNavigationFailure(context, debugger_);
+      }
       throwNavigationFailure(result.error);
     }
 

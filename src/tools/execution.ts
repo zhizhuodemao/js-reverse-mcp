@@ -72,26 +72,52 @@ export const getRequestInitiator = defineTool({
       response.appendResponseLine(
         `Request initiator for ${httpRequest.url()}:\n`,
       );
-      response.appendResponseLine(`Type: ${initiator.type}`);
+      const normalizeStackTo1Based = (
+        stack: NonNullable<typeof initiator.stack>,
+      ): NonNullable<typeof initiator.stack> => ({
+        ...stack,
+        callFrames: stack.callFrames.map(frame => ({
+          ...frame,
+          lineNumber: frame.lineNumber + 1,
+        })),
+        ...(stack.parent ? {parent: normalizeStackTo1Based(stack.parent)} : {}),
+      });
 
-      if (initiator.url) {
-        response.appendResponseLine(`URL: ${initiator.url}`);
+      const normalizedInitiator = {
+        ...initiator,
+        ...(initiator.lineNumber !== undefined
+          ? {lineNumber: initiator.lineNumber + 1}
+          : {}),
+        ...(initiator.stack
+          ? {stack: normalizeStackTo1Based(initiator.stack)}
+          : {}),
+      };
+
+      response.appendResponseLine(`Type: ${normalizedInitiator.type}`);
+
+      if (normalizedInitiator.url) {
+        response.appendResponseLine(`URL: ${normalizedInitiator.url}`);
       }
-      if (initiator.lineNumber !== undefined) {
-        response.appendResponseLine(`Line: ${initiator.lineNumber + 1}`);
+      if (normalizedInitiator.lineNumber !== undefined) {
+        response.appendResponseLine(`Line: ${normalizedInitiator.lineNumber}`);
       }
-      if (initiator.columnNumber !== undefined) {
-        response.appendResponseLine(`Column: ${initiator.columnNumber}`);
+      if (normalizedInitiator.columnNumber !== undefined) {
+        response.appendResponseLine(
+          `Column: ${normalizedInitiator.columnNumber}`,
+        );
       }
 
-      if (initiator.stack && initiator.stack.callFrames.length > 0) {
+      if (
+        normalizedInitiator.stack &&
+        normalizedInitiator.stack.callFrames.length > 0
+      ) {
         response.appendResponseLine('\nCall Stack:');
-        for (let i = 0; i < initiator.stack.callFrames.length; i++) {
-          const frame = initiator.stack.callFrames[i];
+        for (let i = 0; i < normalizedInitiator.stack.callFrames.length; i++) {
+          const frame = normalizedInitiator.stack.callFrames[i];
           const functionName = frame.functionName || '(anonymous)';
           const location = frame.url
-            ? `${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber}`
-            : `script ${frame.scriptId}:${frame.lineNumber + 1}:${frame.columnNumber}`;
+            ? `${frame.url}:${frame.lineNumber}:${frame.columnNumber}`
+            : `script ${frame.scriptId}:${frame.lineNumber}:${frame.columnNumber}`;
           response.appendResponseLine(
             `  ${i + 1}. ${functionName} @ ${location}`,
           );
@@ -99,16 +125,20 @@ export const getRequestInitiator = defineTool({
 
         // Include parent stack if available (for async calls)
         if (
-          initiator.stack.parent &&
-          initiator.stack.parent.callFrames.length > 0
+          normalizedInitiator.stack.parent &&
+          normalizedInitiator.stack.parent.callFrames.length > 0
         ) {
           response.appendResponseLine('\nAsync Parent Stack:');
-          for (let i = 0; i < initiator.stack.parent.callFrames.length; i++) {
-            const frame = initiator.stack.parent.callFrames[i];
+          for (
+            let i = 0;
+            i < normalizedInitiator.stack.parent.callFrames.length;
+            i++
+          ) {
+            const frame = normalizedInitiator.stack.parent.callFrames[i];
             const functionName = frame.functionName || '(anonymous)';
             const location = frame.url
-              ? `${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber}`
-              : `script ${frame.scriptId}:${frame.lineNumber + 1}:${frame.columnNumber}`;
+              ? `${frame.url}:${frame.lineNumber}:${frame.columnNumber}`
+              : `script ${frame.scriptId}:${frame.lineNumber}:${frame.columnNumber}`;
             response.appendResponseLine(
               `  ${i + 1}. ${functionName} @ ${location}`,
             );
@@ -118,7 +148,7 @@ export const getRequestInitiator = defineTool({
       response.setStructuredContent({
         reqid,
         requestUrl: httpRequest.url(),
-        initiator: {...initiator},
+        initiator: normalizedInitiator,
       });
     } catch (error) {
       throwToolFailure('CDP_ERROR', 'Failed to get request initiator', error);

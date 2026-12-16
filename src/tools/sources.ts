@@ -634,6 +634,19 @@ export const searchInSources = defineTool({
       urlFilter,
     } = request.params;
 
+    let compiledRegex: RegExp | undefined;
+    if (isRegex) {
+      try {
+        compiledRegex = new RegExp(query, caseSensitive ? '' : 'i');
+      } catch (error) {
+        throw new ToolError(
+          'INVALID_ARGUMENT',
+          `Invalid regular expression "${query}": ${error instanceof Error ? error.message : String(error)}`,
+          {cause: error},
+        );
+      }
+    }
+
     try {
       const result = await debugger_.searchInScripts(query, {
         caseSensitive,
@@ -718,9 +731,17 @@ export const searchInSources = defineTool({
         const effectiveMaxLen = maxLineLength;
         if (preview.length > effectiveMaxLen) {
           // Try to find the query position to center the preview
-          const lowerContent = caseSensitive ? preview : preview.toLowerCase();
-          const lowerQuery = caseSensitive ? query : query.toLowerCase();
-          const matchPos = isRegex ? 0 : lowerContent.indexOf(lowerQuery);
+          let matchPos = -1;
+          if (compiledRegex) {
+            const regexMatch = compiledRegex.exec(preview);
+            matchPos = regexMatch ? regexMatch.index : -1;
+          } else {
+            const lowerContent = caseSensitive
+              ? preview
+              : preview.toLowerCase();
+            const lowerQuery = caseSensitive ? query : query.toLowerCase();
+            matchPos = lowerContent.indexOf(lowerQuery);
+          }
 
           if (matchPos >= 0) {
             // Center around match position

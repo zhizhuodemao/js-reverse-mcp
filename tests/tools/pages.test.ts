@@ -152,8 +152,8 @@ test('navigate_page propagates navigation failures into the error envelope', asy
       } as never,
     ),
     error => {
-      const normalized = normalizeToolError(error);
-      return normalized.code === 'TIMEOUT' && normalized.retryable;
+      const normalized = normalizeToolError(error, {readOnly: false});
+      return normalized.code === 'TIMEOUT' && normalized.retryable === false;
     },
   );
 });

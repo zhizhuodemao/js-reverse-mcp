@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
+import {analyzeWebSocketFramesV2} from '../../src/domains/websocket/analyzeTraffic.js';
 import {ToolError} from '../../src/ToolError.js';
 import {getWebSocketMessages} from '../../src/tools/websocket.js';
 
@@ -150,4 +151,46 @@ test('get_websocket_messages rejects mutually exclusive mode parameters', async 
         error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
     );
   }
+});
+
+test('WebSocket group IDs stay stable by first-seen order when later frames change counts', () => {
+  const mk = (index: number, payloadData: string) => ({
+    requestId: 'ws-1',
+    index,
+    timestamp: index * 10,
+    direction: 'received' as const,
+    opcode: 1,
+    payloadData,
+    payloadBytes: Buffer.byteLength(payloadData, 'utf8'),
+  });
+
+  const first = analyzeWebSocketFramesV2(
+    [mk(0, 'AAAA-1'), mk(1, 'AAAA-2'), mk(2, 'BBBB-1')],
+    1,
+    'wss://example.test/ws',
+  );
+  assert.equal(first.groups[0].id, 'A');
+  assert.equal(first.groups[0].head4B, '41414141');
+  assert.equal(first.groups[1].id, 'B');
+  assert.equal(first.groups[1].head4B, '42424242');
+
+  // Add more BBBB frames so BBBB overtakes AAAA in count.
+  const second = analyzeWebSocketFramesV2(
+    [
+      mk(0, 'AAAA-1'),
+      mk(1, 'AAAA-2'),
+      mk(2, 'BBBB-1'),
+      mk(3, 'BBBB-2'),
+      mk(4, 'BBBB-3'),
+    ],
+    1,
+    'wss://example.test/ws',
+  );
+  // Display order is still highest-count first (BBBB), but IDs remain stable!
+  assert.equal(second.groups[0].head4B, '42424242');
+  assert.equal(second.groups[0].id, 'B');
+  assert.equal(second.groups[1].head4B, '41414141');
+  assert.equal(second.groups[1].id, 'A');
+  assert.deepEqual(second.groupToIndices.get('A'), [0, 1]);
+  assert.deepEqual(second.groupToIndices.get('B'), [2, 3, 4]);
 });

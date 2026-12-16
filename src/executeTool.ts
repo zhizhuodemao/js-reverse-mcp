@@ -115,6 +115,7 @@ export async function executeTool(
           assertUrlAllowed(context.getSelectedPage().url());
         }
         await context.ensureCapabilities(tool.capabilities ?? []);
+        signal.throwIfAborted();
 
         const response = new McpResponse();
         await tool.handler(

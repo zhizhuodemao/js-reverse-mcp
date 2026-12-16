@@ -305,6 +305,30 @@ export const fillElement = defineTool({
           await element.fill(value, {timeout});
         } else {
           await element.focus();
+          // Collapse any existing text selection to the end so append mode
+          // inserts after existing content rather than overwriting selected text.
+          await element.evaluate(node => {
+            if (
+              node instanceof HTMLInputElement ||
+              node instanceof HTMLTextAreaElement
+            ) {
+              const len = node.value.length;
+              try {
+                node.setSelectionRange(len, len);
+              } catch {
+                // Input types such as email/number do not support setSelectionRange.
+              }
+            } else if (node instanceof HTMLElement && node.isContentEditable) {
+              const selection = window.getSelection();
+              if (selection) {
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                range.collapse(false);
+                selection.removeAllRanges();
+                selection.addRange(range);
+              }
+            }
+          });
           throwIfAbortedBeforeAction(request.signal, 'fill');
           await element.type(value, {timeout});
         }

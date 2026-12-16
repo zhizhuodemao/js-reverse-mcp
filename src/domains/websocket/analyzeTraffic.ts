@@ -197,15 +197,19 @@ export function analyzeWebSocketFramesV2(
     group.maxSize = Math.max(group.maxSize, size);
   });
 
-  // Convert to result format and sort by count
-  const groupEntries = Array.from(groupMap.entries());
-  groupEntries.sort((a, b) => b[1].indices.length - a[1].indices.length);
+  // Assign stable group IDs in first-seen signature order (Map insertion
+  // order) so existing group IDs never flip to a different message type when
+  // later frames change relative counts; display groups sorted by count desc.
+  const groupEntries = Array.from(groupMap.entries()).map(([, group], idx) => ({
+    id: generateGroupId(idx),
+    group,
+  }));
+  groupEntries.sort((a, b) => b.group.indices.length - a.group.indices.length);
 
   const groups: MessageGroupV2[] = [];
   const groupToIndices = new Map<string, number[]>();
 
-  groupEntries.forEach(([, group], idx) => {
-    const id = generateGroupId(idx);
+  for (const {id, group} of groupEntries) {
     const hint = guessHintFromHead(group.head4B);
 
     // Take first 3 as samples
@@ -224,7 +228,7 @@ export function analyzeWebSocketFramesV2(
     });
 
     groupToIndices.set(id, group.indices);
-  });
+  }
 
   return {
     wsid,
