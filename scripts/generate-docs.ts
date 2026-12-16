@@ -119,36 +119,25 @@ function writeOrCheck(filePath: string, content: string): void {
 }
 
 function updateReadmeTools(filePath: string, tools: Tool[]): void {
-  const toolCount = tools.length;
   const current = fs.readFileSync(filePath, 'utf8');
-  const pattern =
-    filePath === README_PATH ? /## 工具列表（\d+ 个）/ : /## Tools \(\d+\)/;
-  const replacement =
-    filePath === README_PATH
-      ? `## 工具列表（${toolCount} 个）`
-      : `## Tools (${toolCount})`;
-  const updated = current.replace(pattern, replacement);
-  if (updated === current && !current.includes(replacement)) {
-    throw new Error(`Could not find the tool count heading in ${filePath}`);
+  const countLink = /\[\d+ (个工具|tools)\]\(docs\/tool-reference\.md\)/;
+  if (!countLink.test(current)) {
+    throw new Error(`Missing tool reference link in ${filePath}`);
   }
-  // The bilingual descriptions are hand-written. A correct count alone can
-  // hide a renamed, missing or duplicated tool in a README table.
-  const section = updated.split(replacement)[1].split('\n## ')[0];
-  const names = Array.from(
-    section.matchAll(/^\|\s*`(\w+)`\s*\|/gm),
-    match => match[1],
-  );
-  const expected = new Set(tools.map(tool => tool.name));
-  const missing = [...expected].filter(name => !names.includes(name));
-  const unexpected = names.filter(
-    (name, i) => !expected.has(name) || names.indexOf(name) !== i,
-  );
-  if (missing.length || unexpected.length) {
-    throw new Error(
-      `${filePath} tool table differs from tools/list. Missing [${missing.join(', ')}]. Unknown or duplicate [${unexpected.join(', ')}].`,
-    );
+
+  // The README links to a few examples. The generated reference lists every tool.
+  const names = new Set(tools.map(tool => tool.name));
+  for (const [, anchor] of current.matchAll(
+    /docs\/tool-reference\.md#([^)]+)\)/g,
+  )) {
+    if (anchor !== 'cli-configuration' && !names.has(anchor)) {
+      throw new Error(`Unknown tool reference in ${filePath}: ${anchor}`);
+    }
   }
-  writeOrCheck(filePath, updated);
+  writeOrCheck(
+    filePath,
+    current.replace(countLink, `[${tools.length} $1](docs/tool-reference.md)`),
+  );
 }
 
 function resultFields(tool: Tool): string {
