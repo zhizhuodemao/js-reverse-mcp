@@ -58,8 +58,10 @@ This server depends on [`@zhizhuodemao/patchright`](https://www.npmjs.com/packag
 
 ## Requirements
 
-- [Node.js](https://nodejs.org/) `^20.19.0 || ^22.12.0 || >=23` as specified by `package.json`. For development, use Node 22.x starting at 22.12.0.
+- [Node.js](https://nodejs.org/) `>=22.12.0`
 - [Chrome](https://www.google.com/chrome/) stable
+
+Upgrading from 4.x? See the [tool migration guide](docs/migration-v5.md). Restart the server and refresh the client’s tool list.
 
 ## Quick Start (npx)
 

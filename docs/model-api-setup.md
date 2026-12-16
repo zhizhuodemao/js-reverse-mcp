@@ -14,7 +14,7 @@
 开始前请准备：
 
 - Windows、macOS 或 Linux；
-- [Node.js](https://nodejs.org/) `20.19` 或更高版本；
+- [Node.js](https://nodejs.org/) `22.12.0` 或更高版本；
 - 稳定版 Google Chrome；
 - 一个无限星河AI 账户和可用余额；
 - 只分析自己拥有或已获得明确授权的网页。
@@ -26,7 +26,7 @@ node --version
 npm --version
 ```
 
-如果 Node.js 版本低于 `20.19`，请先升级，否则 `js-reverse-mcp` 可能无法启动。
+如果 Node.js 版本低于 `22.12.0`，请先升级，否则 `js-reverse-mcp` 可能无法启动。
 
 ## 2. 注册账户并创建 API Key
 
@@ -202,7 +202,7 @@ claude --model gpt-5.6-sol
 
 ## 6. 安装并配置 js-reverse-mcp
 
-推荐用 `npx` 按版本运行，不需要全局安装。本教程锁定已测试版本 `4.0.3`，避免未来版本变化导致命令表现不同。
+以下命令用 `npx` 固定运行 `5.0.0`。该版本提供 39 个工具。升级后请重启 MCP 服务并刷新工具列表，旧调用可参考[迁移对照表](migration-v5.md)。
 
 先创建一个专用输出目录。MCP 只能在这个目录内读写文件：
 
@@ -223,14 +223,14 @@ mkdir -p "$HOME/js-reverse-work"
 Windows：
 
 ```powershell
-codex mcp add js-reverse -- npx -y js-reverse-mcp@4.0.3 --isolated --allowedRoots "$env:USERPROFILE\js-reverse-work"
+codex mcp add js-reverse -- npx -y js-reverse-mcp@5.0.0 --isolated --allowedRoots "$env:USERPROFILE\js-reverse-work"
 codex mcp list
 ```
 
 macOS / Linux：
 
 ```bash
-codex mcp add js-reverse -- npx -y js-reverse-mcp@4.0.3 --isolated --allowedRoots "$HOME/js-reverse-work"
+codex mcp add js-reverse -- npx -y js-reverse-mcp@5.0.0 --isolated --allowedRoots "$HOME/js-reverse-work"
 codex mcp list
 ```
 
@@ -247,14 +247,14 @@ codex -a on-request
 Windows：
 
 ```powershell
-claude mcp add -s user js-reverse -- npx -y js-reverse-mcp@4.0.3 --isolated --allowedRoots "$env:USERPROFILE\js-reverse-work"
+claude mcp add -s user js-reverse -- npx -y js-reverse-mcp@5.0.0 --isolated --allowedRoots "$env:USERPROFILE\js-reverse-work"
 claude mcp list
 ```
 
 macOS / Linux：
 
 ```bash
-claude mcp add -s user js-reverse -- npx -y js-reverse-mcp@4.0.3 --isolated --allowedRoots "$HOME/js-reverse-work"
+claude mcp add -s user js-reverse -- npx -y js-reverse-mcp@5.0.0 --isolated --allowedRoots "$HOME/js-reverse-work"
 claude mcp list
 ```
 
@@ -289,9 +289,9 @@ claude mcp list
 new_page → list_scripts → search_in_sources → get_script_source（需要更多上下文时）
 ```
 
-### 本文作者的实际测试结果
+### 4.0.3 历史实测记录
 
-测试日期：2026-08-25。
+2026-08-25 使用 `js-reverse-mcp@4.0.3` 得到以下结果。5.0.0 的工具数量和签名有变化。
 
 - MCP Server 成功启动并暴露 **24 个工具**；
 - 成功打开 `https://infistar.cc/`；
@@ -314,7 +314,7 @@ new_page → list_scripts → search_in_sources → get_script_source（需要�
 | Claude Code 提示未知模型                                        | 客户端不认识第三方模型的上下文信息       | 使用上文的 `modelOverrides` 映射；这不等同于服务端模型不存在                                      |
 | MCP 列表中没有 `js-reverse`                                     | 添加命令失败或客户端未重启               | 运行 `codex mcp list` 或 `claude mcp list`；删除后重新添加并重启客户端                            |
 | Windows 提示找不到 `npx`                                        | Node.js 未安装或 PATH 未刷新             | 重新安装 Node.js，重开终端；必要时把 MCP 命令中的 `npx` 改成 `npx.cmd`                            |
-| MCP 首次启动超时                                                | `npx` 正在下载依赖，网络较慢             | 先手动运行 `npx -y js-reverse-mcp@4.0.3 --help` 完成下载，再重启客户端                            |
+| MCP 首次启动超时                                                | `npx` 正在下载依赖，网络较慢             | 先手动运行 `npx -y js-reverse-mcp@5.0.0 --help` 完成下载，再重启客户端                            |
 | `MCP tool call requires approval, but approval policy is never` | 客户端禁止询问授权，MCP 调用无法获批     | Codex 用 `codex -a on-request` 进入交互会话并批准调用；不要在首次测试时使用 `-a never`            |
 | 浏览器没有打开                                                  | Chrome 未安装、旧进程占用或 MCP 启动失败 | 安装稳定版 Chrome，关闭残留测试浏览器，检查 MCP 状态和 stderr 日志                                |
 | 工具能启动但读写文件被拒绝                                      | 文件不在 `--allowedRoots` 下             | 把输出路径改到专用工作目录，或重新添加正确的允许目录                                              |
@@ -327,7 +327,7 @@ new_page → list_scripts → search_in_sources → get_script_source（需要�
 ```toml
 [mcp_servers.js-reverse]
 command = "npx"
-args = ["-y", "js-reverse-mcp@4.0.3", "--isolated", "--allowedRoots", "你的工作目录"]
+args = ["-y", "js-reverse-mcp@5.0.0", "--isolated", "--allowedRoots", "你的工作目录"]
 startup_timeout_sec = 120
 tool_timeout_sec = 180
 ```
@@ -345,7 +345,7 @@ tool_timeout_sec = 180
 
 ## 10. 本文实测范围
 
-本文写作时完成了以下验证：
+以下记录来自原文使用 4.0.3 时的测试。
 
 - `GET /v1/models`：成功，并确认 `gpt-5.6-sol` 可见；
 - OpenAI Responses API：`gpt-5.6-sol` 文本响应成功；

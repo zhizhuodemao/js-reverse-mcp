@@ -31,6 +31,8 @@ Runtime failures set `isError: true` and return `structuredContent.error` with `
 | `callFrameId` and paused `frameIndex` | Valid for one pause. Resolve again after stepping or resuming. `frameIndex: 0` means the top stack frame. `frameIdx: 0` means the main page frame.                                                        |
 | WebSocket `frameIndex`                | Stable within one connection. Eviction leaves gaps. This index is independent of the paused stack.                                                                                                        |
 
+`get_paused_info` and `step` use the script URL, then the CDP frame URL. When neither is available, `script:<id>` identifies the script. Pass `location.scriptId` to read its source.
+
 `list_pages` defaults to the first 20 tabs. `new_page`, `select_page` and `navigate_page` return the slice containing the selected tab. Reselecting a tab returns to its main frame. If already there, the pause and temporary breakpoints survive. When a selected iframe detaches on its own, `list_pages` and `list_frames` can report `frameSelectionInvalidated: true`. Calls requiring that frame fail with `CONFLICT` until a live frame is selected.
 
 `navigate_page` waits for `DOMContentLoaded`. A breakpoint can return `navigationStatus: "paused"` and `paused: true` before loading finishes. Navigation, frame selection and running-page evaluation do not start a fresh debugger. An active debugger can reattach after a document or target change. Same-origin frames can share a session, so the script list can extend beyond the selected frame.

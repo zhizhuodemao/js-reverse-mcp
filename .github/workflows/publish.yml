@@ -2,35 +2,83 @@ name: Publish to npm & GitHub Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency: publish-${{ github.ref }}
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
   publish:
+    needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-node@v6
         with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org
+          # Trusted publishing needs Node >=22.14.0 and npm >=11.5.1.
+          # The verified tarball is still built and tested on the project minimum.
+          node-version: '24'
 
-      - run: npm ci
-
-      - name: Verify release tag matches package version
+      - name: Verify npm supports trusted publishing
         run: |
-          node -e "const expected = 'v' + require('./package.json').version; if (process.env.GITHUB_REF_NAME !== expected) { console.error('Release tag must be ' + expected + ', got ' + process.env.GITHUB_REF_NAME); process.exit(1); }"
+          npm_version=$(npm --version)
+          echo "Publishing with Node $(node --version) and npm $npm_version"
+          dpkg --compare-versions "$npm_version" ge 11.5.1
 
-      - run: npm run presubmit
+      - name: Verify release tag and main branch history
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || { echo "Tag commit is outside main"; exit 1; }
+          version=$(node -p "require('./package.json').version")
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "Expected v$version"; exit 1; }
+          if [[ "$version" == *-* ]]; then channel=next; else channel=latest; fi
+          echo "CHANNEL=$channel" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      - run: npm publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-package
+          path: package
+
+      - name: Check whether this exact package is already published
+        id: registry
+        run: |
+          file="package/js-reverse-mcp-$VERSION.tgz"
+          test -f "$file"
+          status=$(curl -sS -o "$RUNNER_TEMP/version.json" -w '%{http_code}' "https://registry.npmjs.org/js-reverse-mcp/$VERSION")
+          case "$status" in
+            404) echo "publish=true" >> "$GITHUB_OUTPUT" ;;
+            200)
+              expected=$(jq -er '.dist.integrity' "$RUNNER_TEMP/version.json")
+              actual="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+              [[ "$actual" == "$expected" ]] || { echo "npm already has different bytes for $VERSION"; exit 1; }
+              echo "Identical npm package found. Continuing to GitHub Release."
+              ;;
+            *) echo "Registry check failed with HTTP $status"; exit 1 ;;
+          esac
+
+      - name: Publish the tested tarball with npm trusted publishing
+        if: steps.registry.outputs.publish == 'true'
+        run: npm publish "package/js-reverse-mcp-$VERSION.tgz" --tag "$CHANNEL"
 
       - name: Create GitHub Release
-        run: gh release create ${{ github.ref_name }} --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then exit 0; fi
+          args=(--verify-tag --generate-notes)
+          if [[ "$CHANNEL" == next ]]; then args+=(--prerelease); fi
+          if [[ "$VERSION" == 5.0.0 ]]; then args+=(--notes "$(cat docs/migration-v5.md)"); fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}"

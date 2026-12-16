@@ -10,6 +10,7 @@ import {ToolError} from '../ToolError.js';
 import {ToolCategory} from './categories.js';
 import {
   appendStepSummary,
+  describeCallFrame,
   requireDebuggerEnabled,
   throwToolFailure,
 } from './debuggerHelpers.js';
@@ -261,14 +262,16 @@ export const getPausedInfo = defineTool({
 
     response.appendResponseLine('\n### Call Stack');
 
-    for (let i = 0; i < pausedState.callFrames.length; i++) {
-      const frame = pausedState.callFrames[i];
-      const script = debugger_.getScriptById(frame.location.scriptId);
-      const url =
-        script?.url || frame.url || `script:${frame.location.scriptId}`;
-      const location = `${url}:${frame.location.lineNumber + 1}:${frame.location.columnNumber}`;
+    const callFrames = pausedState.callFrames.map((frame, frameIndex) => ({
+      frameIndex,
+      ...describeCallFrame(
+        frame,
+        debugger_.getScriptById(frame.location.scriptId),
+      ),
+    }));
+    for (const {frameIndex, functionName, url, location} of callFrames) {
       response.appendResponseLine(
-        `  ${i}. ${frame.functionName} @ ${location}`,
+        `  ${frameIndex}. ${functionName} @ ${url}:${location.lineNumber}:${location.columnNumber}`,
       );
     }
 
@@ -381,17 +384,7 @@ export const getPausedInfo = defineTool({
       paused: true,
       reason: pausedState.reason ?? null,
       hitBreakpoints: pausedState.hitBreakpoints ?? [],
-      callFrames: pausedState.callFrames.map((frame, index) => ({
-        frameIndex: index,
-        callFrameId: frame.callFrameId,
-        functionName: frame.functionName,
-        url: frame.url,
-        location: {
-          scriptId: frame.location.scriptId,
-          lineNumber: frame.location.lineNumber + 1,
-          columnNumber: frame.location.columnNumber,
-        },
-      })),
+      callFrames,
       ...(request.params.includeScopes ? {scopes: structuredScopes} : {}),
     });
   },
@@ -527,19 +520,8 @@ export const step = defineTool({
       );
       response.setStructuredContent({
         direction,
-        callFrame: {
-          callFrameId: frame.callFrameId,
-          functionName: frame.functionName,
-          url: frame.url,
-          location: {
-            scriptId: frame.location.scriptId,
-            lineNumber: frame.location.lineNumber + 1,
-            columnNumber: frame.location.columnNumber,
-          },
-        },
+        ...summary,
         totalFrames: debugger_.getPausedState().callFrames.length,
-        ...(summary.args !== undefined ? {args: summary.args} : {}),
-        ...(summary.snippet !== undefined ? {snippet: summary.snippet} : {}),
       });
     } catch (error) {
       throwToolFailure('CDP_ERROR', `Failed to step ${direction}`, error);

@@ -36,7 +36,6 @@ const result = spawnSync(
     '--no-warnings=ExperimentalWarning',
     '--test-reporter',
     'spec',
-    '--test-force-exit',
     '--test',
     ...process.argv.slice(2),
     ...testFiles,

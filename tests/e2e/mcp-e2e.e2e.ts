@@ -467,7 +467,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [
-        path.resolve('build/src/index.js'),
+        path.resolve(process.env.MCP_E2E_ENTRY ?? 'build/src/index.js'),
         `--browserUrl=http://127.0.0.1:${debugPort}`,
       ],
       stderr: 'pipe',
@@ -501,6 +501,10 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
   });
 
   await test('tools/list matches the registry and exposes strict input schemas', async () => {
+    const manifest = JSON.parse(await fs.readFile('package.json', 'utf8')) as {
+      version: string;
+    };
+    assert.equal(client.getServerVersion()?.version, manifest.version);
     const listed = await client.listTools();
     assert.deepEqual(listed.tools.map(t => t.name).sort(), registeredNames);
     for (const tool of listed.tools) {
@@ -827,6 +831,8 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
 
     const paused = await waitForPaused(true);
     assert.match(paused.text, /step1: 15/);
+    const [top] = paused.structured?.data?.callFrames as Array<{url: string}>;
+    assert.equal(top.url, `${baseUrl}/bundle.js`);
     assert.ok(Array.isArray(paused.structured?.data?.scopes));
 
     const pausedEval = await callTool('evaluate_script', {
@@ -838,6 +844,11 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
 
     const stepped = await callTool('step', {direction: 'over'});
     assert.equal(stepped.isError, false);
+    assert.equal(
+      (stepped.structured?.data?.callFrame as {url: string}).url,
+      top.url,
+    );
+    assert.match(stepped.text, /bundle\.js:/);
 
     const resumed = await callTool('pause_or_resume', {action: 'resume'});
     assert.equal(resumed.isError, false);
@@ -2389,9 +2400,11 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     assert.equal(afterSelection.structured?.data?.paused, true);
     const frame0 = (
       paused1.structured?.data?.callFrames as Array<{
+        url: string;
         location: {lineNumber: number};
       }>
     )[0];
+    assert.equal(frame0.url, `${baseUrl}/inline-bp`);
     assert.equal(frame0.location.lineNumber, 9);
     assert.match(paused1.text, /step: 3/);
     assert.match(paused1.text, /__local: null/);
@@ -2411,6 +2424,11 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     const stepped = await callTool('step', {direction: 'over'});
     assert.equal(stepped.isError, false, stepped.text);
     assert.match(stepped.text, /return step;/);
+    assert.equal(
+      (stepped.structured?.data?.callFrame as {url: string}).url,
+      frame0.url,
+    );
+    assert.match(stepped.text, /inline-bp:10:/);
 
     await callTool('pause_or_resume', {action: 'resume'});
     await callTool('remove_breakpoint', {action: 'remove_all'});

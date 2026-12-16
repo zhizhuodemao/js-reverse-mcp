@@ -58,8 +58,10 @@ IPWO 住宅代理支持灵活的代理配置，开发者可以根据不同任务
 
 ## 系统要求
 
-- [Node.js](https://nodejs.org/) `^20.19.0 || ^22.12.0 || >=23`，与 `package.json` 一致。本地开发建议使用 Node 22.x（至少 22.12.0）。
+- [Node.js](https://nodejs.org/) `>=22.12.0`
 - [Chrome](https://www.google.com/chrome/) 稳定版
+
+从 4.x 升级请查看[工具迁移对照表](docs/migration-v5.md)。重启服务后刷新客户端工具列表。
 
 ## 快速开始（npx）
 

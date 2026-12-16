@@ -1,6 +1,6 @@
 {
   "name": "js-reverse-mcp",
-  "version": "4.0.5",
+  "version": "5.0.0",
   "description": "JS reverse engineering MCP server with agent-first tool design and built-in anti-detection. 为 AI Agent 设计的 JS 逆向 MCP Server，内置反检测。",
   "keywords": [
     "mcp",
@@ -38,7 +38,7 @@
     "start-debug": "DEBUG=mcp:* DEBUG_COLORS=false npm run build && node build/src/index.js",
     "test": "npm run build && npm run test:run",
     "test:run": "node build/scripts/run-tests.js",
-    "test:e2e": "npm run build && node --no-warnings=ExperimentalWarning --test-reporter spec --test-force-exit --test build/tests/e2e/mcp-e2e.e2e.js",
+    "test:e2e": "npm run build && node --no-warnings=ExperimentalWarning --test-reporter spec --test build/tests/e2e/mcp-e2e.e2e.js",
     "test:only": "npm run build && npm run test:run -- --test-only",
     "test:only:no-build": "npm run test:run -- --test-only",
     "test:update-snapshots": "npm run build && npm run test:run -- --test-update-snapshots",
@@ -65,7 +65,7 @@
     "@eslint/js": "^9.35.0",
     "@stylistic/eslint-plugin": "^5.4.0",
     "@types/debug": "^4.1.12",
-    "@types/node": "^24.3.3",
+    "@types/node": "22.12.0",
     "@types/sinon": "^21.0.0",
     "@types/yargs": "^17.0.33",
     "@typescript-eslint/eslint-plugin": "^8.43.0",
@@ -79,22 +79,24 @@
     "typescript-eslint": "^8.43.0"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@zhizhuodemao/patchright": "1.61.1-mcp.2",
     "core-js": "3.47.0",
     "debug": "4.4.3",
     "devtools-protocol": "^0.0.1425554",
     "prettier": "^3.6.2",
     "yargs": "18.0.0",
-    "zod": "^4.4.3"
+    "zod": "4.6.7"
   },
   "optionalDependencies": {
-    "cloakbrowser": "^0.4.10"
-  },
-  "overrides": {
-    "tar": "7.5.22"
+    "cloakbrowser": "0.8.1"
   },
   "engines": {
-    "node": "^20.19.0 || ^22.12.0 || >=23"
+    "node": ">=22.12.0"
+  },
+  "overrides": {
+    "@typescript-eslint/visitor-keys": {
+      "eslint-visitor-keys": "4.2.1"
+    }
   }
 }

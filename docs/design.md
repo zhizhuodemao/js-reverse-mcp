@@ -31,6 +31,8 @@
 | `callFrameId`、暂停时的 `frameIndex` | 仅对当前暂停有效。单步或恢复后重新获取。`frameIndex: 0` 是栈顶，`frameIdx: 0` 是页面主帧。                            |
 | WebSocket 的 `frameIndex`            | 连接内稳定递增，淘汰旧帧后不重排。与暂停栈索引无关。                                                                  |
 
+`get_paused_info` 和 `step` 的调用帧 URL 优先取脚本 URL，其次取 CDP 帧 URL。如果两者都为空，`script:<id>` 仅标识脚本。读取源码时传 `location.scriptId`。
+
 `list_pages` 默认返回第一页，每页 20 项。`new_page`、`select_page`、`navigate_page` 的快照包含所选标签页。重选当前页会回到主帧，已在主帧时保留暂停和临时断点。子帧自行分离后，`list_pages` 和 `list_frames` 可返回 `frameSelectionInvalidated: true`。依赖该帧的调用会报 `CONFLICT`，可用 `select_frame` 重新选择。
 
 `navigate_page` 等待 `DOMContentLoaded`。若先命中断点，返回 `navigationStatus: "paused"` 和 `paused: true`，文档可能尚未加载完。导航、选帧和运行态求值不会首次启动调试器。已启用的调试器可能随文档或目标变化重新附着。同源帧可能共享调试会话，因此脚本列表的范围可能比所选帧更广。

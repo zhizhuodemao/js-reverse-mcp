@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type {CallFrame, DebuggerContext} from '../DebuggerContext.js';
+import type {
+  CallFrame,
+  DebuggerContext,
+  ScriptInfo,
+} from '../DebuggerContext.js';
 import {
   buildScriptLineIndex,
   documentToScriptLocation,
@@ -38,7 +42,19 @@ export function throwToolFailure(
   );
 }
 
-export interface StepSummaryData {
+// CDP may leave CallFrame.url empty even for a named script.
+export function describeCallFrame(frame: CallFrame, script?: ScriptInfo) {
+  const {scriptId, lineNumber, columnNumber} = frame.location;
+  return {
+    callFrameId: frame.callFrameId,
+    functionName: frame.functionName,
+    url: script?.url || frame.url || `script:${scriptId}`,
+    location: {scriptId, lineNumber: lineNumber + 1, columnNumber},
+  };
+}
+
+interface StepSummaryData {
+  callFrame: ReturnType<typeof describeCallFrame>;
   args?: string;
   snippet?: string;
 }
@@ -53,15 +69,14 @@ export async function appendStepSummary(
   action: string,
   frame: CallFrame,
 ): Promise<StepSummaryData> {
-  const line = frame.location.lineNumber + 1; // CDP lineNumber is 0-based
-  const col = frame.location.columnNumber; // 0-based column
-  const funcName = frame.functionName || '<anonymous>';
-  const url = frame.url || `script:${frame.location.scriptId}`;
+  const script = debugger_.getScriptById(frame.location.scriptId);
+  const callFrame = describeCallFrame(frame, script);
+  const {url, functionName, location} = callFrame;
   const shortUrl = url.split('/').pop() || url;
-  const summary: StepSummaryData = {};
+  const summary: StepSummaryData = {callFrame};
 
   response.appendResponseLine(
-    `${action} → ${shortUrl}:${line}:${col}, function ${funcName}`,
+    `${action} → ${shortUrl}:${location.lineNumber}:${location.columnNumber}, function ${functionName}`,
   );
 
   // Show function arguments via evaluateOnCallFrame
@@ -82,11 +97,7 @@ export async function appendStepSummary(
   // Show a small code snippet around the exact column position
   try {
     const result = await debugger_.getScriptSource(frame.location.scriptId);
-    const scriptOrigin =
-      typeof debugger_.getScriptById === 'function'
-        ? debugger_.getScriptById(frame.location.scriptId)
-        : undefined;
-    const localLoc = documentToScriptLocation(scriptOrigin, frame.location);
+    const localLoc = documentToScriptLocation(script, frame.location);
     const lineContent = getRawLineAt(
       buildScriptLineIndex(result.scriptSource),
       localLoc.lineNumber,

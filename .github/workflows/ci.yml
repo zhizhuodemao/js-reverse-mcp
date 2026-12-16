@@ -2,23 +2,42 @@ name: CI
 
 on:
   push:
+    branches: ['**']
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   presubmit:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version:
-          - 20.19.5
-          - 22.12.0
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v6
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version-file: .nvmrc
 
-      - run: npm ci
+      - run: npm ci --engine-strict
       - run: npm run presubmit
+
+      - name: Install the packed server and run Chrome E2E
+        run: |
+          mkdir "$RUNNER_TEMP/package" "$RUNNER_TEMP/consumer"
+          npm pack --pack-destination "$RUNNER_TEMP/package"
+          npm install --prefix "$RUNNER_TEMP/consumer" --engine-strict "$RUNNER_TEMP/package/"*.tgz
+          npm audit --prefix "$RUNNER_TEMP/consumer" --omit=dev --audit-level=high
+          export MCP_E2E_ENTRY="$RUNNER_TEMP/consumer/node_modules/js-reverse-mcp/build/src/index.js"
+          node --test --test-reporter=spec build/tests/e2e/mcp-e2e.e2e.js
+
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package/*.tgz
+          if-no-files-found: error
+          overwrite: true
