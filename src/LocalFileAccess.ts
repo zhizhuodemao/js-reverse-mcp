@@ -166,9 +166,13 @@ export function preflightLocalFileWrite(
       !('code' in error) ||
       error.code !== 'ENOENT'
     ) {
-      throw new ToolError('IO_ERROR', `Cannot inspect output path: ${resolved}`, {
-        cause: error,
-      });
+      throw new ToolError(
+        'IO_ERROR',
+        `Cannot inspect output path: ${resolved}`,
+        {
+          cause: error,
+        },
+      );
     }
   }
 
@@ -197,6 +201,38 @@ export function preflightLocalFileWrite(
     throw new ToolError(
       'CONFIRMATION_REQUIRED',
       `File already exists: ${candidate}. Pass confirmOverwrite=true to replace it.`,
+    );
+  }
+
+  // Verify OS-level write access before running any side-effecting operation.
+  // Overwriting an existing regular file requires write access on the file;
+  // creating a new file requires write + execute access on its parent directory.
+  const accessTarget = targetStat ? candidate : path.dirname(candidate);
+  const accessMode = targetStat
+    ? fs.constants.W_OK
+    : fs.constants.W_OK | fs.constants.X_OK;
+  try {
+    fs.accessSync(accessTarget, accessMode);
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String(error.code)
+        : '';
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw new ToolError(
+        'PERMISSION_DENIED',
+        targetStat
+          ? `Output file is not writable: ${candidate}`
+          : `Output directory is not writable: ${accessTarget}`,
+        {cause: error},
+      );
+    }
+    throw new ToolError(
+      'IO_ERROR',
+      targetStat
+        ? `Output file is not writable: ${candidate}`
+        : `Output directory is not writable: ${accessTarget}`,
+      {cause: error},
     );
   }
 

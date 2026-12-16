@@ -275,6 +275,34 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
           });
           res.end(exact4001);
           return;
+        case '/inline-bp':
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+          res.end(
+            [
+              '<!doctype html>',
+              '<html>',
+              '<body>',
+              '<script>',
+              'function runInlineTarget() {',
+              '  let step = 1;',
+              '  step = 2;',
+              '  step = 3;',
+              '  window.targetMark = step;',
+              '  return step;',
+              '}',
+              '</script>',
+              '<script src="/cr-only.js"></script>',
+              '</body>',
+              '</html>',
+            ].join('\n'),
+          );
+          return;
+        case '/cr-only.js':
+          res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+          });
+          res.end('const crFirst = 1;\rconst crTargetToken = 2;');
+          return;
         case '/ran':
           fixtureState.ranCount++;
           res.writeHead(200, {'Content-Type': 'application/json'});
@@ -2301,5 +2329,200 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       restoredPages.structured?.data?.frameSelectionInvalidated,
       undefined,
     );
+  });
+
+  await test('inline <script> coordinates align across search, source read, breakpoints, and stepping; readonly preflight; CR-only and EOF regex', async () => {
+    await callTool('navigate_page', {url: `${baseUrl}/inline-bp`});
+
+    // 1. search_in_sources returns document-global line/col AND script-local offset.
+    const found = await callTool('search_in_sources', {
+      query: 'window.targetMark',
+      urlFilter: 'inline-bp',
+    });
+    assert.equal(found.isError, false, found.text);
+    const [match] = found.structured?.data?.matches as Array<{
+      scriptId: string;
+      lineNumber: number;
+      columnNumber: number;
+      offset: number;
+    }>;
+    assert.ok(match);
+    // HTML line 9 is "  window.targetMark = step;"
+    assert.equal(match.lineNumber, 9);
+    assert.equal(match.columnNumber, 2);
+
+    // Both offset and document-global startLine/endLine read the exact target statement.
+    const byOffset = await callTool('get_script_source', {
+      scriptId: match.scriptId,
+      offset: match.offset,
+      length: 30,
+    });
+    assert.ok(
+      String(byOffset.structured?.data?.source).startsWith('window.targetMark'),
+    );
+    const byLine = await callTool('get_script_source', {
+      scriptId: match.scriptId,
+      startLine: match.lineNumber,
+      endLine: match.lineNumber,
+    });
+    assert.equal(
+      byLine.structured?.data?.source,
+      '  window.targetMark = step;',
+    );
+
+    const waitForPause = async () => {
+      for (let i = 0; i < 40; i++) {
+        const info = await callTool('get_paused_info', {includeScopes: true});
+        if (info.structured?.data?.paused === true) {
+          return info;
+        }
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      throw new Error('Expected debugger to pause');
+    };
+
+    // 2. set_breakpoint(scriptId, lineNumber, columnNumber) pauses on EXACT HTML line 9 (step === 3).
+    const bpById = await callTool('set_breakpoint', {
+      scriptId: match.scriptId,
+      lineNumber: match.lineNumber,
+      columnNumber: match.columnNumber,
+    });
+    assert.equal(bpById.isError, false, bpById.text);
+    assert.match(bpById.text, /window\.targetMark = step;/);
+
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { setTimeout(() => window.runInlineTarget(), 20); return true; }',
+    });
+    const paused1 = await waitForPause();
+    const frame0 = (
+      paused1.structured?.data?.callFrames as Array<{
+        location: {lineNumber: number};
+      }>
+    )[0];
+    assert.equal(frame0.location.lineNumber, 9);
+    assert.match(paused1.text, /step: 3/);
+
+    const stepped = await callTool('step', {direction: 'over'});
+    assert.equal(stepped.isError, false, stepped.text);
+    assert.match(stepped.text, /return step;/);
+
+    await callTool('pause_or_resume', {action: 'resume'});
+    await callTool('remove_breakpoint', {action: 'remove_all'});
+
+    // 3. set_breakpoint(text=...) ALSO pauses on EXACT HTML line 9 (step === 3).
+    const bpByText = await callTool('set_breakpoint', {
+      text: 'window.targetMark',
+      urlFilter: 'inline-bp',
+    });
+    assert.equal(bpByText.isError, false, bpByText.text);
+    assert.equal(bpByText.structured?.data?.lineNumber, 9);
+
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { setTimeout(() => window.runInlineTarget(), 20); return true; }',
+    });
+    const paused2 = await waitForPause();
+    const frame2 = (
+      paused2.structured?.data?.callFrames as Array<{
+        location: {lineNumber: number};
+      }>
+    )[0];
+    assert.equal(frame2.location.lineNumber, 9);
+    assert.match(paused2.text, /step: 3/);
+    await callTool('pause_or_resume', {action: 'resume'});
+    await callTool('remove_breakpoint', {action: 'remove_all'});
+
+    // 4. Lone CR script search returns exact columnNumber, offset, and preview.
+    const crSearch = await callTool('search_in_sources', {
+      query: 'crTargetToken',
+      urlFilter: 'cr-only.js',
+    });
+    assert.equal(crSearch.isError, false, crSearch.text);
+    const [crMatch] = crSearch.structured?.data?.matches as Array<{
+      scriptId: string;
+      columnNumber?: number;
+      offset?: number;
+      lineContent: string;
+    }>;
+    assert.ok(crMatch);
+    assert.equal(typeof crMatch.columnNumber, 'number');
+    assert.equal(typeof crMatch.offset, 'number');
+    assert.match(crMatch.lineContent, /crTargetToken/);
+    const crSlice = await callTool('get_script_source', {
+      scriptId: crMatch.scriptId,
+      offset: crMatch.offset,
+      length: 20,
+    });
+    assert.ok(
+      String(crSlice.structured?.data?.source).startsWith('crTargetToken'),
+    );
+
+    // 5. Read-only directory and read-only file reject BEFORE executing JS.
+    if (process.getuid?.() !== 0) {
+      const roDir = path.join(tmpOutDir, 'ro-dir-e2e');
+      const roFile = path.join(tmpOutDir, 'ro-file-e2e.json');
+      await fs.mkdir(roDir, {mode: 0o555});
+      await fs.writeFile(roFile, '{"orig":1}', {mode: 0o444});
+      await fs.chmod(roDir, 0o555);
+      await fs.chmod(roFile, 0o444);
+      try {
+        await callTool('evaluate_script', {
+          mainWorld: true,
+          function: '() => { window.__roCounter = 0; return 0; }',
+        });
+        const dirFail = await callTool('evaluate_script', {
+          mainWorld: true,
+          outputFile: path.join(roDir, 'out.json'),
+          function:
+            '() => { window.__roCounter++; return window.__roCounter; }',
+        });
+        assert.equal(dirFail.isError, true);
+        assert.equal(dirFail.structured?.error?.code, 'PERMISSION_DENIED');
+
+        const fileFail = await callTool('evaluate_script', {
+          mainWorld: true,
+          outputFile: roFile,
+          confirmOverwrite: true,
+          function:
+            '() => { window.__roCounter++; return window.__roCounter; }',
+        });
+        assert.equal(fileFail.isError, true);
+        assert.equal(fileFail.structured?.error?.code, 'PERMISSION_DENIED');
+
+        const roCount = await callTool('evaluate_script', {
+          mainWorld: true,
+          function: '() => window.__roCounter',
+        });
+        assert.equal(roCount.structured?.data?.value, 0);
+      } finally {
+        await fs.chmod(roDir, 0o700).catch(() => undefined);
+        await fs.chmod(roFile, 0o600).catch(() => undefined);
+      }
+    }
+
+    // 6. Regex "$" at EOF on exact4000.js produces offset=4000 accepted by get_script_source.
+    await callTool('navigate_page', {url: `${baseUrl}/a`});
+    const eofSearch = await callTool('search_in_sources', {
+      query: '$',
+      isRegex: true,
+      urlFilter: 'exact4000.js',
+    });
+    assert.equal(eofSearch.isError, false, eofSearch.text);
+    const [eofMatch] = eofSearch.structured?.data?.matches as Array<{
+      scriptId: string;
+      offset?: number;
+    }>;
+    assert.equal(eofMatch.offset, 4000);
+    const eofRead = await callTool('get_script_source', {
+      scriptId: eofMatch.scriptId,
+      offset: eofMatch.offset,
+    });
+    assert.equal(eofRead.isError, false, eofRead.text);
+    assert.equal(eofRead.structured?.data?.startOffset, 4000);
+    assert.equal(eofRead.structured?.data?.endOffset, 4000);
+    assert.equal(eofRead.structured?.data?.source, '');
   });
 });

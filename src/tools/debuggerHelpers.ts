@@ -5,6 +5,11 @@
  */
 
 import type {CallFrame, DebuggerContext} from '../DebuggerContext.js';
+import {
+  buildScriptLineIndex,
+  documentToScriptLocation,
+  getRawLineAt,
+} from '../domains/sources/sourceCoordinates.js';
 import {ToolError} from '../ToolError.js';
 
 import type {Response} from './ToolDefinition.js';
@@ -77,13 +82,19 @@ export async function appendStepSummary(
   // Show a small code snippet around the exact column position
   try {
     const result = await debugger_.getScriptSource(frame.location.scriptId);
-    const source = result.scriptSource;
-    const lines = source.split('\n');
-    const lineContent = lines[frame.location.lineNumber];
+    const scriptOrigin =
+      typeof debugger_.getScriptById === 'function'
+        ? debugger_.getScriptById(frame.location.scriptId)
+        : undefined;
+    const localLoc = documentToScriptLocation(scriptOrigin, frame.location);
+    const lineContent = getRawLineAt(
+      buildScriptLineIndex(result.scriptSource),
+      localLoc.lineNumber,
+    );
     if (lineContent) {
       const snippetLen = 200;
       const half = Math.floor(snippetLen / 2);
-      const c = frame.location.columnNumber;
+      const c = localLoc.columnNumber;
       const s = Math.max(0, c - half);
       const e = Math.min(lineContent.length, s + snippetLen);
       const prefix = s > 0 ? '...' : '';

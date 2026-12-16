@@ -321,3 +321,187 @@ test('search_in_sources computes exact raw columnNumber and offset across CRLF, 
     'window.ZZPROBE',
   );
 });
+
+test('search_in_sources and get_script_source align inline script document-global lines with script-local offsets', async () => {
+  const inlineSource =
+    '\nfunction demo() {\n  let x = 1;\n  window.targetMark = x;\n}';
+  const scriptOrigin = {
+    scriptId: 'inline-9',
+    url: 'http://127.0.0.1/inline.html',
+    startLine: 3,
+    startColumn: 8,
+    endLine: 7,
+    endColumn: 1,
+    hash: 'h',
+  };
+  const dbg = {
+    isEnabled: () => true,
+    getScriptById: () => scriptOrigin,
+    getScriptSource: async () => ({scriptSource: inlineSource}),
+    searchInScripts: async () => ({
+      query: 'window.targetMark',
+      searchedScripts: 1,
+      failedScripts: 0,
+      matches: [
+        {
+          scriptId: 'inline-9',
+          url: scriptOrigin.url,
+          lineNumber: 3,
+          lineContent: '  window.targetMark = x;',
+        },
+      ],
+    }),
+  };
+
+  const searchOut: Record<string, unknown> = {};
+  await searchInSources.handler(
+    {
+      params: zod
+        .object(searchInSources.schema)
+        .parse({query: 'window.targetMark'}),
+    },
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (v: Record<string, unknown>) =>
+        Object.assign(searchOut, v),
+    } as never,
+    {debuggerContext: dbg} as never,
+  );
+
+  const [hit] = searchOut.matches as Array<{
+    lineNumber: number;
+    columnNumber: number;
+    offset: number;
+  }>;
+  // Document line = startLine(3) + localLine(3) + 1 = 7; col = 2
+  assert.equal(hit.lineNumber, 7);
+  assert.equal(hit.columnNumber, 2);
+  assert.equal(
+    inlineSource.substring(hit.offset, hit.offset + 17),
+    'window.targetMark',
+  );
+
+  // Reading by document-global startLine/endLine returns the exact line.
+  const lineRead: Record<string, unknown> = {};
+  await getScriptSource.handler(
+    {
+      params: zod.object(getScriptSource.schema).parse({
+        scriptId: 'inline-9',
+        startLine: hit.lineNumber,
+        endLine: hit.lineNumber,
+      }),
+    },
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (v: Record<string, unknown>) =>
+        Object.assign(lineRead, v),
+    } as never,
+    {debuggerContext: dbg} as never,
+  );
+  assert.equal(lineRead.startLine, 7);
+  assert.equal(lineRead.endLine, 7);
+  assert.equal(lineRead.source, '  window.targetMark = x;');
+});
+
+test('search_in_sources handles lone CR scripts and zero-width EOF regex matches seamlessly with get_script_source', async () => {
+  // 1. Lone CR script (V8 searchInContent keeps lone \r on line 0)
+  const crSource = 'const a = 1;\rconst crTarget = 2;';
+  const crOut: Record<string, unknown> = {};
+  await searchInSources.handler(
+    {params: zod.object(searchInSources.schema).parse({query: 'crTarget'})},
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (v: Record<string, unknown>) =>
+        Object.assign(crOut, v),
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        searchInScripts: async () => ({
+          query: 'crTarget',
+          searchedScripts: 1,
+          failedScripts: 0,
+          matches: [
+            {
+              scriptId: 'cr-1',
+              url: 'http://127.0.0.1/cr.js',
+              lineNumber: 0,
+              lineContent: crSource,
+            },
+          ],
+        }),
+        getScriptSource: async () => ({scriptSource: crSource}),
+      },
+    } as never,
+  );
+  const [crHit] = crOut.matches as Array<{
+    columnNumber: number;
+    offset: number;
+    lineContent: string;
+  }>;
+  assert.equal(crHit.columnNumber, crSource.indexOf('crTarget'));
+  assert.equal(crHit.offset, crSource.indexOf('crTarget'));
+  assert.match(crHit.lineContent, /crTarget/);
+
+  // 2. Regex "$" matching at EOF returns offset === source.length, which get_script_source accepts.
+  const exactSource = `//${'z'.repeat(3998)}`;
+  const eofOut: Record<string, unknown> = {};
+  await searchInSources.handler(
+    {
+      params: zod.object(searchInSources.schema).parse({
+        query: '$',
+        isRegex: true,
+      }),
+    },
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (v: Record<string, unknown>) =>
+        Object.assign(eofOut, v),
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        searchInScripts: async () => ({
+          query: '$',
+          searchedScripts: 1,
+          failedScripts: 0,
+          matches: [
+            {
+              scriptId: 'eof-1',
+              url: 'http://127.0.0.1/exact4000.js',
+              lineNumber: 0,
+              lineContent: exactSource,
+            },
+          ],
+        }),
+        getScriptSource: async () => ({scriptSource: exactSource}),
+      },
+    } as never,
+  );
+  const [eofHit] = eofOut.matches as Array<{offset: number}>;
+  assert.equal(eofHit.offset, 4000);
+
+  const readAtEof: Record<string, unknown> = {};
+  await getScriptSource.handler(
+    {
+      params: zod.object(getScriptSource.schema).parse({
+        scriptId: 'eof-1',
+        offset: eofHit.offset,
+      }),
+    },
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (v: Record<string, unknown>) =>
+        Object.assign(readAtEof, v),
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        getScriptSource: async () => ({scriptSource: exactSource}),
+      },
+    } as never,
+  );
+  assert.equal(readAtEof.startOffset, 4000);
+  assert.equal(readAtEof.endOffset, 4000);
+  assert.equal(readAtEof.source, '');
+});

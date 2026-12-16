@@ -240,3 +240,157 @@ test('remove_init_script enforces id XOR all=true', async () => {
     );
   }
 });
+
+test('set_breakpoint(text) reports CDP_ERROR instead of NOT_FOUND when all candidate scripts fail search', async () => {
+  await assert.rejects(
+    setBreakpoint.handler(
+      {params: {text: 'window.target'}},
+      {
+        appendResponseLine: () => undefined,
+        setStructuredContent: () => undefined,
+      } as never,
+      {
+        debuggerContext: {
+          isEnabled: () => true,
+          searchInScripts: async () => ({
+            query: 'window.target',
+            matches: [],
+            searchedScripts: 0,
+            failedScripts: 2,
+          }),
+        },
+      } as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError &&
+      error.code === 'CDP_ERROR' &&
+      error.message.includes('all 2 candidate script(s)'),
+  );
+});
+
+test('set_breakpoint(text) converts inline script coordinates using startLine and startColumn', async () => {
+  const calls: Array<{url: string; line: number; col: number}> = [];
+  const lines: string[] = [];
+  const structured: Record<string, unknown> = {};
+
+  // Case 1: multi-line inline <script> starting on HTML line 4 (0-based 3)
+  await setBreakpoint.handler(
+    {params: {text: 'window.targetMark'}},
+    {
+      appendResponseLine: (line: string) => lines.push(line),
+      setStructuredContent: (val: Record<string, unknown>) =>
+        Object.assign(structured, val),
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        searchInScripts: async () => ({
+          query: 'window.targetMark',
+          searchedScripts: 1,
+          failedScripts: 0,
+          matches: [
+            {
+              scriptId: 'inline-1',
+              url: 'http://127.0.0.1/page.html',
+              lineNumber: 6,
+              lineContent: '  window.targetMark = 1;',
+            },
+          ],
+        }),
+        getScriptSource: async () => ({
+          scriptSource: '\n\n\n\n\n\n  window.targetMark = 1;\n',
+        }),
+        getScriptById: () => ({
+          scriptId: 'inline-1',
+          url: 'http://127.0.0.1/page.html',
+          startLine: 3,
+          startColumn: 8,
+          endLine: 11,
+          endColumn: 0,
+          hash: 'h',
+        }),
+        setBreakpoint: async (url: string, line: number, col: number) => {
+          calls.push({url, line, col});
+          return {
+            breakpointId: 'bp-1',
+            url,
+            lineNumber: line,
+            columnNumber: col,
+            restorable: true,
+            locations: [
+              {scriptId: 'inline-1', lineNumber: line, columnNumber: col},
+            ],
+          };
+        },
+      },
+    } as never,
+  );
+
+  // 0-based doc line = 3 + 6 = 9 -> 1-based line 10, col 2 (not shifted on non-first line)
+  assert.deepEqual(calls, [
+    {url: 'http://127.0.0.1/page.html', line: 9, col: 2},
+  ]);
+  assert.equal(structured.lineNumber, 10);
+  assert.equal(structured.columnNumber, 2);
+
+  // Case 2: single-line inline <script> on HTML line 4 with startColumn = 12
+  calls.length = 0;
+  await setBreakpoint.handler(
+    {params: {text: 'window.targetMark'}},
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (val: Record<string, unknown>) =>
+        Object.assign(structured, val),
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        searchInScripts: async () => ({
+          query: 'window.targetMark',
+          searchedScripts: 1,
+          failedScripts: 0,
+          matches: [
+            {
+              scriptId: 'inline-2',
+              url: 'http://127.0.0.1/one-line.html',
+              lineNumber: 0,
+              lineContent: 'const a = 1; window.targetMark = 2;',
+            },
+          ],
+        }),
+        getScriptSource: async () => ({
+          scriptSource: 'const a = 1; window.targetMark = 2;',
+        }),
+        getScriptById: () => ({
+          scriptId: 'inline-2',
+          url: 'http://127.0.0.1/one-line.html',
+          startLine: 3,
+          startColumn: 12,
+          endLine: 3,
+          endColumn: 47,
+          hash: 'h2',
+        }),
+        setBreakpoint: async (url: string, line: number, col: number) => {
+          calls.push({url, line, col});
+          return {
+            breakpointId: 'bp-2',
+            url,
+            lineNumber: line,
+            columnNumber: col,
+            restorable: true,
+            locations: [
+              {scriptId: 'inline-2', lineNumber: line, columnNumber: col},
+            ],
+          };
+        },
+      },
+    } as never,
+  );
+
+  // 0-based doc line = 3 + 0 = 3 -> 1-based line 4; doc col = 12 + 13 = 25
+  assert.deepEqual(calls, [
+    {url: 'http://127.0.0.1/one-line.html', line: 3, col: 25},
+  ]);
+  assert.equal(structured.lineNumber, 4);
+  assert.equal(structured.columnNumber, 25);
+});

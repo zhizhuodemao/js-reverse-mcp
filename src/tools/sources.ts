@@ -6,6 +6,15 @@
 
 import * as prettier from 'prettier';
 
+import {
+  assertSearchCoverage,
+  buildScriptLineIndex,
+  escapeRegExp,
+  findFirstMatchInLine,
+  getRawLineAt,
+  scriptToDocumentLocation,
+  type ScriptLineIndex,
+} from '../domains/sources/sourceCoordinates.js';
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
 import {paginateOrThrow} from '../utils/pagination.js';
@@ -21,62 +30,6 @@ import {
 
 const INLINE_SOURCE_LIMIT = 4000;
 const DEFAULT_OFFSET_LENGTH = 1000;
-
-interface ScriptLineIndex {
-  raw: string;
-  lineStarts: number[];
-}
-
-function escapeRegExp(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * Computes 0-based UTF-16 character start offsets for every line in raw source,
- * matching String.prototype.substring offsets used by get_script_source.
- * Handles LF (\n), CRLF (\r\n), and lone CR (\r) line breaks.
- */
-function buildScriptLineIndex(raw: string): ScriptLineIndex {
-  const lineStarts: number[] = [0];
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
-    if (code === 10) {
-      lineStarts.push(i + 1);
-    } else if (code === 13 && raw.charCodeAt(i + 1) !== 10) {
-      lineStarts.push(i + 1);
-    }
-  }
-  return {raw, lineStarts};
-}
-
-function getRawLineAt(index: ScriptLineIndex, lineNumber: number): string {
-  const start = index.lineStarts[lineNumber];
-  if (start === undefined) {
-    return '';
-  }
-  let end =
-    lineNumber + 1 < index.lineStarts.length
-      ? index.lineStarts[lineNumber + 1]
-      : index.raw.length;
-  if (end > start && index.raw.charCodeAt(end - 1) === 10) {
-    end--;
-  }
-  if (end > start && index.raw.charCodeAt(end - 1) === 13) {
-    end--;
-  }
-  return index.raw.substring(start, end);
-}
-
-function findFirstMatchInLine(
-  line: string,
-  matcher: RegExp,
-): {index: number; length: number} | undefined {
-  const result = matcher.exec(line);
-  if (!result) {
-    return undefined;
-  }
-  return {index: result.index, length: result[0].length};
-}
 
 /**
  * List all loaded JavaScript scripts in the current page.
@@ -323,10 +276,10 @@ export const getScriptSource = defineTool({
 
       // Character offset mode (for minified files)
       if (offset !== undefined) {
-        if (offset >= source.length && source.length > 0) {
+        if (offset > source.length) {
           throw new ToolError(
             'INVALID_ARGUMENT',
-            `offset (${offset}) is out of range for script ${scriptId} (${source.length} chars; valid range: 0-${source.length - 1}).`,
+            `offset (${offset}) is out of range for script ${scriptId} (${source.length} chars; valid range: 0-${source.length}).`,
           );
         }
         const effectiveLength = length ?? DEFAULT_OFFSET_LENGTH;
@@ -354,7 +307,8 @@ export const getScriptSource = defineTool({
         return;
       }
 
-      // Line range mode (for normal files)
+      // Line range mode (for normal files; 1-based document-global line numbers
+      // matching search_in_sources, set_breakpoint, and get_paused_info).
       if (startLine !== undefined || endLine !== undefined) {
         if (
           startLine !== undefined &&
@@ -366,27 +320,35 @@ export const getScriptSource = defineTool({
             `endLine (${endLine}) must be greater than or equal to startLine (${startLine}).`,
           );
         }
+        const scriptOrigin =
+          typeof debugger_.getScriptById === 'function'
+            ? debugger_.getScriptById(scriptId)
+            : undefined;
+        const lineIndex = buildScriptLineIndex(source);
         const lines = source.split('\n');
-        const requestedStart = startLine ?? 1;
-        if (requestedStart > lines.length) {
+        const firstDocLine = (scriptOrigin?.startLine ?? 0) + 1;
+        const lastDocLine = firstDocLine + lines.length - 1;
+        const requestedStart = startLine ?? firstDocLine;
+        const requestedEnd = endLine ?? lastDocLine;
+        const effectiveStart = Math.max(firstDocLine, requestedStart);
+        const effectiveEnd = Math.min(lastDocLine, requestedEnd);
+        if (effectiveStart > effectiveEnd) {
           throw new ToolError(
             'INVALID_ARGUMENT',
-            `startLine (${requestedStart}) is out of range for script ${scriptId} (${lines.length} line(s); valid range: 1-${lines.length}).`,
+            `startLine (${requestedStart}) is out of range for script ${scriptId} (${lines.length} line(s); valid range: ${firstDocLine}-${lastDocLine}).`,
           );
         }
-        const start = requestedStart - 1; // Convert to 0-based
-        const end = endLine ?? lines.length;
-        const selectedLines = lines.slice(start, end);
+        const localStart = effectiveStart - firstDocLine;
+        const localEndExclusive = effectiveEnd - firstDocLine + 1;
+        const selectedLines = lines.slice(localStart, localEndExclusive);
         const content = selectedLines.join('\n');
 
         // If the selected range is too large, it's likely minified — truncate with offset metadata
         if (content.length > INLINE_SOURCE_LIMIT) {
-          const lineOffset = lines
-            .slice(0, start)
-            .reduce((sum, l) => sum + l.length + 1, 0);
+          const lineOffset = lineIndex.lineStarts[localStart] ?? 0;
           const preview = `${content.substring(0, INLINE_SOURCE_LIMIT)}...`;
           response.appendResponseLine(
-            `Selected lines ${start + 1}-${Math.min(end, lines.length)} of script ${scriptId} exceed the inline limit (${content.length} chars > ${INLINE_SOURCE_LIMIT}). Character offset for line ${start + 1}: ${lineOffset}.`,
+            `Selected lines ${effectiveStart}-${effectiveEnd} of script ${scriptId} exceed the inline limit (${content.length} chars > ${INLINE_SOURCE_LIMIT}). Character offset for line ${effectiveStart}: ${lineOffset}.`,
           );
           response.appendResponseLine(
             `First ${INLINE_SOURCE_LIMIT} characters:\n`,
@@ -397,8 +359,8 @@ export const getScriptSource = defineTool({
           response.setStructuredContent({
             scriptId,
             sourceType: 'javascript',
-            startLine: start + 1,
-            endLine: Math.min(end, lines.length),
+            startLine: effectiveStart,
+            endLine: effectiveEnd,
             totalLines: lines.length,
             totalChars: content.length,
             lineOffset,
@@ -409,20 +371,22 @@ export const getScriptSource = defineTool({
         }
 
         response.appendResponseLine(
-          `Source for script ${scriptId} (lines ${start + 1}-${Math.min(end, lines.length)}):\n`,
+          `Source for script ${scriptId} (lines ${effectiveStart}-${effectiveEnd}):\n`,
         );
         response.appendResponseLine('```javascript');
         for (let i = 0; i < selectedLines.length; i++) {
-          response.appendResponseLine(`${start + i + 1}: ${selectedLines[i]}`);
+          response.appendResponseLine(
+            `${effectiveStart + i}: ${selectedLines[i]}`,
+          );
         }
         response.appendResponseLine('```');
         response.setStructuredContent({
           scriptId,
           sourceType: 'javascript',
-          startLine: start + 1,
-          endLine: Math.min(end, lines.length),
+          startLine: effectiveStart,
+          endLine: effectiveEnd,
           totalLines: lines.length,
-          source: selectedLines.join('\n'),
+          source: content,
         });
         return;
       }
@@ -731,13 +695,7 @@ export const searchInSources = defineTool({
       const searchedScripts = result.searchedScripts ?? 0;
       const failedScripts = result.failedScripts ?? 0;
 
-      if (searchedScripts === 0 && failedScripts > 0) {
-        throw new ToolError(
-          'CDP_ERROR',
-          `Source search failed across all ${failedScripts} candidate script(s).`,
-          {retryable: true},
-        );
-      }
+      assertSearchCoverage(searchedScripts, failedScripts);
 
       if (result.matches.length === 0) {
         response.appendResponseLine(
@@ -862,36 +820,58 @@ export const searchInSources = defineTool({
       response.appendResponseLine('');
 
       for (const match of displayMatches) {
-        const lineNum = match.lineNumber + 1;
         const scriptId = match.scriptId;
         const url = match.url || '(inline)';
 
-        // Compute exact 0-based columnNumber and full-script character offset
-        // from the raw (un-trimmed) source so coordinates pass directly to
-        // get_script_source(offset=...) and set_breakpoint(lineNumber, columnNumber).
+        // Compute exact 0-based script-local column and full-script character
+        // offset from raw (un-trimmed) source, then convert line/column to CDP
+        // document-global coordinates so inline <script> coordinates pass
+        // directly to set_breakpoint, get_script_source, and get_paused_info.
         const sourceIndex = await getSourceIndex(scriptId);
-        const hasRawLine =
-          sourceIndex !== null &&
-          match.lineNumber >= 0 &&
-          match.lineNumber < sourceIndex.lineStarts.length;
-        const rawLine = hasRawLine
-          ? getRawLineAt(sourceIndex, match.lineNumber)
-          : match.lineContent;
-        const rawHit = findFirstMatchInLine(rawLine, lineMatcher);
-        const columnNumber = rawHit?.index;
+        const indexedLine =
+          sourceIndex !== null
+            ? getRawLineAt(sourceIndex, match.lineNumber)
+            : undefined;
+        let rawLine = indexedLine ?? match.lineContent;
+        let rawHit = findFirstMatchInLine(rawLine, lineMatcher);
+        let usedSourceLine = indexedLine !== undefined;
+        if (usedSourceLine && rawHit === undefined) {
+          const fallbackHit = findFirstMatchInLine(
+            match.lineContent,
+            lineMatcher,
+          );
+          if (fallbackHit !== undefined) {
+            rawLine = match.lineContent;
+            rawHit = fallbackHit;
+            usedSourceLine = false;
+          }
+        }
+        const localColumn = rawHit?.index;
         const offset =
-          hasRawLine && columnNumber !== undefined
-            ? sourceIndex.lineStarts[match.lineNumber] + columnNumber
+          usedSourceLine && localColumn !== undefined
+            ? sourceIndex!.lineStarts[match.lineNumber] + localColumn
             : undefined;
 
-        // Build bounded preview, centering around the first match on the line.
+        const scriptOrigin =
+          typeof debugger_.getScriptById === 'function'
+            ? debugger_.getScriptById(scriptId)
+            : undefined;
+        const docLocation = scriptToDocumentLocation(scriptOrigin, {
+          lineNumber: match.lineNumber,
+          columnNumber: localColumn ?? 0,
+        });
+        const lineNum = docLocation.lineNumber + 1;
+        const columnNumber =
+          localColumn !== undefined ? docLocation.columnNumber : undefined;
+
+        // Build bounded preview, centering around the script-local match.
         const effectiveMaxLen = maxLineLength;
         let preview: string;
         if (rawLine.length <= effectiveMaxLen) {
           preview = rawLine.trim();
-        } else if (columnNumber !== undefined) {
+        } else if (localColumn !== undefined) {
           const halfLen = Math.floor(effectiveMaxLen / 2);
-          let start = Math.max(0, columnNumber - halfLen);
+          let start = Math.max(0, localColumn - halfLen);
           let end = start + effectiveMaxLen;
           if (end > rawLine.length) {
             end = rawLine.length;

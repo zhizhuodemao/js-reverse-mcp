@@ -5,6 +5,15 @@
  */
 
 import type {DomFrameScope} from '../DebuggerContext.js';
+import {
+  assertSearchCoverage,
+  buildScriptLineIndex,
+  documentToScriptLocation,
+  findAllLiteralOccurrencesInLine,
+  getRawLineAt,
+  scriptToDocumentLocation,
+  type ScriptLineIndex,
+} from '../domains/sources/sourceCoordinates.js';
 import type {Frame} from '../third_party/index.js';
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
@@ -584,7 +593,33 @@ export const setBreakpoint = defineTool({
       let zeroBasedLine: number;
       let zeroBasedCol: number;
       let contextLine: string | undefined;
+      let contextCol = 0;
       let highlightLen = 1;
+
+      const readContextForDocLocation = async (
+        targetScriptId: string,
+        docLine: number,
+        docCol: number,
+      ): Promise<{line?: string; col: number}> => {
+        try {
+          const scriptOrigin =
+            typeof debugger_.getScriptById === 'function'
+              ? debugger_.getScriptById(targetScriptId)
+              : undefined;
+          const localLoc = documentToScriptLocation(scriptOrigin, {
+            lineNumber: docLine,
+            columnNumber: docCol,
+          });
+          const src = await debugger_.getScriptSource(targetScriptId);
+          const line = getRawLineAt(
+            buildScriptLineIndex(src.scriptSource),
+            localLoc.lineNumber,
+          );
+          return {line, col: localLoc.columnNumber};
+        } catch {
+          return {col: docCol};
+        }
+      };
 
       if (url !== undefined) {
         zeroBasedLine = lineNumber! - 1;
@@ -598,12 +633,14 @@ export const setBreakpoint = defineTool({
         resolvedUrl = url;
         resolvedScriptId = breakpointInfo.locations[0]?.scriptId ?? null;
         if (resolvedScriptId) {
-          try {
-            const src = await debugger_.getScriptSource(resolvedScriptId);
-            contextLine = src.scriptSource.split('\n')[zeroBasedLine];
-          } catch {
-            // Optional preview only.
-          }
+          const actualLoc = breakpointInfo.locations[0];
+          const ctx = await readContextForDocLocation(
+            resolvedScriptId,
+            actualLoc?.lineNumber ?? zeroBasedLine,
+            actualLoc?.columnNumber ?? zeroBasedCol,
+          );
+          contextLine = ctx.line;
+          contextCol = ctx.col;
         }
       } else if (scriptId !== undefined) {
         zeroBasedLine = lineNumber! - 1;
@@ -618,12 +655,13 @@ export const setBreakpoint = defineTool({
         resolvedUrl = breakpointInfo.url || null;
         zeroBasedLine = breakpointInfo.lineNumber;
         zeroBasedCol = breakpointInfo.columnNumber;
-        try {
-          const src = await debugger_.getScriptSource(scriptId);
-          contextLine = src.scriptSource.split('\n')[zeroBasedLine];
-        } catch {
-          // Optional preview only.
-        }
+        const ctx = await readContextForDocLocation(
+          scriptId,
+          zeroBasedLine,
+          zeroBasedCol,
+        );
+        contextLine = ctx.line;
+        contextCol = ctx.col;
       } else {
         const searchText = text!;
         highlightLen = searchText.length;
@@ -633,6 +671,10 @@ export const setBreakpoint = defineTool({
           isRegex: false,
           urlFilter,
         });
+        assertSearchCoverage(
+          searchResult.searchedScripts ?? 0,
+          searchResult.failedScripts ?? 0,
+        );
 
         let matches = searchResult.matches;
         if (urlFilter) {
@@ -658,7 +700,7 @@ export const setBreakpoint = defineTool({
         // searchText appears multiple times on the same line (common in
         // minified bundles). Expand every occurrence on each matched line so
         // occurrence=2..N targets exact columns.
-        const sourceCache = new Map<string, string[]>();
+        const sourceCache = new Map<string, ScriptLineIndex>();
         const occurrences: Array<{
           scriptId: string;
           url: string;
@@ -667,34 +709,36 @@ export const setBreakpoint = defineTool({
           lineText: string;
         }> = [];
         for (const lineMatch of lineMatches) {
-          let lines = sourceCache.get(lineMatch.scriptId);
-          if (!lines) {
+          let lineIndex = sourceCache.get(lineMatch.scriptId);
+          if (!lineIndex) {
             const src = await debugger_.getScriptSource(lineMatch.scriptId);
-            lines = src.scriptSource.split('\n');
-            sourceCache.set(lineMatch.scriptId, lines);
+            lineIndex = buildScriptLineIndex(src.scriptSource);
+            sourceCache.set(lineMatch.scriptId, lineIndex);
           }
-          const lineText =
-            lineMatch.lineNumber < lines.length
-              ? lines[lineMatch.lineNumber]
-              : lineMatch.lineContent;
-          let pos = 0;
-          let foundInLine = false;
-          while (pos <= lineText.length) {
-            const col = lineText.indexOf(searchText, pos);
-            if (col === -1) {
-              break;
+          const indexedLine = getRawLineAt(lineIndex, lineMatch.lineNumber);
+          let lineText = indexedLine ?? lineMatch.lineContent;
+          let cols = findAllLiteralOccurrencesInLine(lineText, searchText);
+          if (cols.length === 0 && indexedLine !== undefined) {
+            const fallbackCols = findAllLiteralOccurrencesInLine(
+              lineMatch.lineContent,
+              searchText,
+            );
+            if (fallbackCols.length > 0) {
+              lineText = lineMatch.lineContent;
+              cols = fallbackCols;
             }
-            foundInLine = true;
-            occurrences.push({
-              scriptId: lineMatch.scriptId,
-              url: lineMatch.url,
-              lineNumber: lineMatch.lineNumber,
-              columnNumber: col,
-              lineText,
-            });
-            pos = col + Math.max(1, searchText.length);
           }
-          if (!foundInLine) {
+          if (cols.length > 0) {
+            for (const col of cols) {
+              occurrences.push({
+                scriptId: lineMatch.scriptId,
+                url: lineMatch.url,
+                lineNumber: lineMatch.lineNumber,
+                columnNumber: col,
+                lineText,
+              });
+            }
+          } else {
             occurrences.push({
               scriptId: lineMatch.scriptId,
               url: lineMatch.url,
@@ -713,11 +757,19 @@ export const setBreakpoint = defineTool({
         }
 
         const match = occurrences[targetOccurrence - 1];
-        const script = debugger_.getScriptById(match.scriptId);
+        const script =
+          typeof debugger_.getScriptById === 'function'
+            ? debugger_.getScriptById(match.scriptId)
+            : undefined;
         const matchUrl = script?.url || match.url || '';
-        zeroBasedLine = match.lineNumber;
-        zeroBasedCol = match.columnNumber;
+        const docLoc = scriptToDocumentLocation(script, {
+          lineNumber: match.lineNumber,
+          columnNumber: match.columnNumber,
+        });
+        zeroBasedLine = docLoc.lineNumber;
+        zeroBasedCol = docLoc.columnNumber;
         contextLine = match.lineText;
+        contextCol = match.columnNumber;
 
         if (matchUrl) {
           breakpointInfo = await debugger_.setBreakpoint(
@@ -739,6 +791,11 @@ export const setBreakpoint = defineTool({
           resolvedScriptId = match.scriptId;
           zeroBasedLine = breakpointInfo.lineNumber;
           zeroBasedCol = breakpointInfo.columnNumber;
+          const localAfterSnap = documentToScriptLocation(script, {
+            lineNumber: zeroBasedLine,
+            columnNumber: zeroBasedCol,
+          });
+          contextCol = localAfterSnap.columnNumber;
         }
       }
 
@@ -761,10 +818,10 @@ export const setBreakpoint = defineTool({
       }
 
       if (contextLine !== undefined) {
-        const contextStart = Math.max(0, zeroBasedCol - 50);
+        const contextStart = Math.max(0, contextCol - 50);
         const contextEnd = Math.min(
           contextLine.length,
-          zeroBasedCol + highlightLen + 50,
+          contextCol + highlightLen + 50,
         );
         const preview = contextLine.substring(contextStart, contextEnd);
         const prefix = contextStart > 0 ? '...' : '';
