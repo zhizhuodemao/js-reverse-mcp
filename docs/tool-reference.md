@@ -497,7 +497,7 @@ content is kept for human-readable compatibility.
 
 ### `search_in_sources`
 
-**Description:** Searches loaded external, inline, eval, and minified scripts in the selected debugger context for text or regex without executing or pausing the page. Read-only. Returns 1-based line numbers, centered line previews, and context-scoped scriptIds.
+**Description:** Searches loaded external, inline, eval, and minified scripts in the selected debugger context for text or regex without executing or pausing the page. Read-only. Reports one entry per matching line with 1-based lineNumber, 0-based columnNumber and character offset of the first match on that line, centered previews, script search coverage, and context-scoped scriptIds.
 
 **Parameters:**
 

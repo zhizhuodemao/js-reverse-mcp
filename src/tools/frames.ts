@@ -50,6 +50,7 @@ export const listFrames = defineTool({
       }),
     ),
     pagination: PAGINATION_OUTPUT_SCHEMA,
+    frameSelectionInvalidated: zod.literal(true).optional(),
   }),
   schema: paginationSchema,
   handler: async (request, response, context) => {
@@ -58,6 +59,10 @@ export const listFrames = defineTool({
     const currentFrame = context.getSelectedFrameIfLive
       ? context.getSelectedFrameIfLive()
       : context.getSelectedFrame();
+    const frameSelectionInvalidated = Boolean(
+      context.isFrameSelectionInvalidated?.() ||
+      (context.getSelectedFrameIfLive && currentFrame === undefined),
+    );
 
     const paginated = paginateOrThrow(frames, {
       pageSize: request.params.pageSize,
@@ -89,11 +94,22 @@ export const listFrames = defineTool({
         `${prefix}${i}: ${frame.url() || '(empty)'}${name}${marker}`,
       );
     }
+    if (frameSelectionInvalidated) {
+      response.appendResponseLine(
+        'Selected frame invalidated (previously selected iframe was detached).',
+      );
+    }
     if (paginated.meta.hasNextPage) {
       response.appendResponseLine(
         `Next page: pageIdx=${paginated.meta.pageIdx + 1}`,
       );
     }
+    const selectedFrameIdx = currentFrame ? frames.indexOf(currentFrame) : -1;
+    response.setSummary?.(
+      frameSelectionInvalidated
+        ? `${frames.length} frame${frames.length === 1 ? '' : 's'}, frame selection invalidated`
+        : `${frames.length} frame${frames.length === 1 ? '' : 's'}${selectedFrameIdx >= 0 ? `, selected frame ${selectedFrameIdx}` : ''}`,
+    );
     response.setStructuredContent({
       frames: paginated.items.map((frame, offset) => ({
         frameIdx: paginated.startIndex + offset,
@@ -103,6 +119,7 @@ export const listFrames = defineTool({
         depth: getFrameDepth(frame),
       })),
       pagination: paginated.meta,
+      ...(frameSelectionInvalidated ? {frameSelectionInvalidated: true} : {}),
     });
   },
 });

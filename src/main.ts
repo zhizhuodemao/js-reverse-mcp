@@ -48,7 +48,7 @@ const VERSION = (
 
 const SERVER_INSTRUCTIONS = `Hard boundaries and state lifetimes:
 - Scoping: network, WebSocket, cookies, and init scripts are scoped to the selected page; frames, clicks, evaluate_script, scripts, and breakpoints are scoped to the selected frame/debugger context.
-- Non-retroactive capture: HTTP, initiator, and WebSocket capture starts lazily and cannot recover earlier events; HTTP requests are retained in a 5000-entry FIFO queue and reqids are never reused.
+- Non-retroactive capture: HTTP, initiator, and WebSocket capture starts lazily and cannot recover earlier events; HTTP requests are retained in a 5000-entry FIFO queue, and reqids/wsids are session-unique and never reused across pages or clears.
 - Ephemeral IDs: scriptIds expire on navigation or debugger target change; callFrameIds and frameIndex expire on step or resume; pageIdx and frameIdx snapshot indices shift when pages or frames change.
 - Coordinates and limits: line numbers are 1-based and column numbers are 0-based; inline network/source/eval outputs are size-bounded and may be truncated or redacted.
 - Visibility and filesystem: document.cookie cannot read HttpOnly cookies; file writes enforce --allowedRoots and reject existing destinations unless confirmOverwrite=true.`;

@@ -7,9 +7,12 @@
 import {isUtf8} from 'node:buffer';
 import path from 'node:path';
 
-import {openLocalFileReadAllowed} from '../LocalFileAccess.js';
+import {
+  openLocalFileReadAllowed,
+  preflightLocalFileWrite,
+} from '../LocalFileAccess.js';
 import {zod} from '../third_party/index.js';
-import {ToolError} from '../ToolError.js';
+import {normalizeToolError, ToolError} from '../ToolError.js';
 
 import {ToolCategory} from './categories.js';
 import {createToolOutputSchema, defineTool} from './ToolDefinition.js';
@@ -241,6 +244,12 @@ export const evaluateScript = defineTool({
         'mainWorld cannot be used while execution is paused; evaluation targets the paused call frame.',
       );
     }
+
+    // Validate outputFile BEFORE executing potentially side-effecting JS.
+    // Atomic O_EXCL / O_NOFOLLOW checks still run during context.saveFile().
+    if (outputFile) {
+      preflightLocalFileWrite(outputFile, {confirmOverwrite});
+    }
     const localFile = localFilePath
       ? await loadLocalFile(localFilePath, request.signal)
       : undefined;
@@ -321,11 +330,27 @@ export const evaluateScript = defineTool({
       }
 
       if (outputFile) {
+        const saveAfterEval = async (
+          data: Uint8Array<ArrayBufferLike>,
+          kind: 'binary' | 'json',
+        ) => {
+          try {
+            return await context.saveFile(data, outputFile, {
+              confirmOverwrite: request.params.confirmOverwrite,
+            });
+          } catch (error) {
+            const normalized = normalizeToolError(error, {readOnly: false});
+            throw new ToolError(
+              normalized.code,
+              `JavaScript executed successfully, but saving ${kind} result to ${outputFile} failed: ${normalized.message} Side effects may have already occurred; inspect page state before re-running.`,
+              {cause: error, retryable: false},
+            );
+          }
+        };
+
         if (parsed.type === 'base64') {
           const binaryData = Buffer.from(parsed.data, 'base64');
-          const res = await context.saveFile(binaryData, outputFile, {
-            confirmOverwrite: request.params.confirmOverwrite,
-          });
+          const res = await saveAfterEval(binaryData, 'binary');
           response.appendResponseLine(
             `Saved binary memory dump to ${res.filename} (${binaryData.length} bytes).`,
           );
@@ -338,9 +363,7 @@ export const evaluateScript = defineTool({
           const textData = new TextEncoder().encode(
             parsed.data === undefined ? 'undefined' : parsed.data,
           );
-          const res = await context.saveFile(textData, outputFile, {
-            confirmOverwrite: request.params.confirmOverwrite,
-          });
+          const res = await saveAfterEval(textData, 'json');
           response.appendResponseLine(
             `Saved JSON result to ${res.filename} (${textData.length} bytes).`,
           );
@@ -365,7 +388,7 @@ export const evaluateScript = defineTool({
         const truncated = data.length > INLINE_EVAL_RESULT_LIMIT;
         if (truncated) {
           response.appendResponseLine(
-            `Result is ${data.length} chars; inline output is truncated to ${INLINE_EVAL_RESULT_LIMIT} chars. Re-run with outputFile to save the exact result.`,
+            `Result is ${data.length} chars; inline output is truncated to ${INLINE_EVAL_RESULT_LIMIT} chars. Pass outputFile to capture full output when invoking idempotent expressions.`,
           );
         }
         response.appendResponseLine('```json');

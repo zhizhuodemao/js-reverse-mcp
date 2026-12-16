@@ -145,6 +145,64 @@ export function assertLocalFileWriteAllowed(filePath: string): string {
   return candidate;
 }
 
+/**
+ * Pre-execution validation for local file output paths before running a
+ * potentially side-effecting operation (such as evaluate_script). Checks
+ * allowed roots, regular-file / non-symlink constraints, and overwrite
+ * confirmation. Does NOT replace atomic O_EXCL / O_NOFOLLOW checks at write.
+ */
+export function preflightLocalFileWrite(
+  filePath: string,
+  options: {confirmOverwrite?: boolean} = {},
+): string {
+  const resolved = path.resolve(filePath);
+  let targetStat: fs.Stats | undefined;
+  try {
+    targetStat = fs.lstatSync(resolved);
+  } catch (error) {
+    if (
+      typeof error !== 'object' ||
+      error === null ||
+      !('code' in error) ||
+      error.code !== 'ENOENT'
+    ) {
+      throw new ToolError('IO_ERROR', `Cannot inspect output path: ${resolved}`, {
+        cause: error,
+      });
+    }
+  }
+
+  if (targetStat?.isSymbolicLink()) {
+    throw new ToolError(
+      'PERMISSION_DENIED',
+      `Refusing to write through a symbolic link: ${resolved}`,
+    );
+  }
+
+  let candidate: string;
+  try {
+    candidate = assertLocalFileWriteAllowed(resolved);
+  } catch (error) {
+    if (error instanceof ToolError) {
+      throw error;
+    }
+    throw new ToolError(
+      'IO_ERROR',
+      `Output directory is not accessible: ${path.dirname(resolved)}`,
+      {cause: error},
+    );
+  }
+
+  if (targetStat && !options.confirmOverwrite) {
+    throw new ToolError(
+      'CONFIRMATION_REQUIRED',
+      `File already exists: ${candidate}. Pass confirmOverwrite=true to replace it.`,
+    );
+  }
+
+  return candidate;
+}
+
 function unwrapViewSource(url: string): string {
   let result = url.trim();
   while (/^view-source:/i.test(result)) {

@@ -74,6 +74,8 @@ export interface NetworkRequestListItem {
 export interface NetworkRequestListResult {
   items: NetworkRequestListItem[];
   pagination: NetworkPaginationMeta;
+  pendingCount: number;
+  failedCount: number;
 }
 
 export interface SetCookieFlowItem {
@@ -279,6 +281,15 @@ export async function listNetworkRequestsView(
 ): Promise<NetworkRequestListResult> {
   const debuggerPaused = context.isDebuggerPaused();
   const filtered = applyNetworkFilters(context.getNetworkRequests(), options);
+  let pendingCount = 0;
+  let failedCount = 0;
+  for (const request of filtered) {
+    if (isRequestPending(request)) {
+      pendingCount++;
+    } else if (request.failure() !== null) {
+      failedCount++;
+    }
+  }
   // Newest requests first without mutating collector storage.
   const newestFirst = [...filtered].reverse();
 
@@ -314,7 +325,7 @@ export async function listNetworkRequestsView(
     }),
   );
 
-  return {items, pagination: meta};
+  return {items, pagination: meta, pendingCount, failedCount};
 }
 
 /**

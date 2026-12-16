@@ -100,6 +100,7 @@ export class McpContext implements Context {
 
   #initializedCapabilities = new Set<ToolCapability>();
   #capabilityInitializers = new Map<ToolCapability, Promise<void>>();
+  #wsCaptureJustInitialized = false;
 
   async #init() {
     await this.createPagesSnapshot();
@@ -142,6 +143,7 @@ export class McpContext implements Context {
       if (capability === 'network') {
         await this.#networkCollector.initCdp();
       } else if (capability === 'websocket') {
+        this.#wsCaptureJustInitialized = false;
         await this.#webSocketCollector.init();
       } else if (capability === 'debugger') {
         try {
@@ -167,6 +169,7 @@ export class McpContext implements Context {
           break;
         case 'websocket':
           await this.#webSocketCollector.init();
+          this.#wsCaptureJustInitialized = true;
           break;
         case 'debugger':
           await this.#targetState.ensureDebuggerAttached();
@@ -558,6 +561,10 @@ export class McpContext implements Context {
     return this.#targetState.getSelectedFrameIfLive();
   }
 
+  isFrameSelectionInvalidated(): boolean {
+    return this.#targetState.isFrameSelectionInvalidated();
+  }
+
   isSelectedFrameOwnCdpTarget(): boolean {
     return this.#targetState.isSelectedFrameOwnCdpTarget();
   }
@@ -791,6 +798,12 @@ export class McpContext implements Context {
   getWebSocketConnections(includePreservedData?: boolean): WebSocketData[] {
     const page = this.getSelectedPage();
     return this.#webSocketCollector.getData(page, includePreservedData);
+  }
+
+  consumeWebSocketCaptureJustStarted(): boolean {
+    const justStarted = this.#wsCaptureJustInitialized;
+    this.#wsCaptureJustInitialized = false;
+    return justStarted;
   }
 
   /**

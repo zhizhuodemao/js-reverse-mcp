@@ -253,3 +253,90 @@ test('evaluate_script rejects frameIndex when running and mainWorld when paused'
       error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
   );
 });
+
+test('evaluate_script preflight rejects existing outputFile before executing JavaScript', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-script-preflight-'));
+  const existing = path.join(root, 'existing.json');
+  await fs.writeFile(existing, '{"keep":true}');
+  let evaluateCalls = 0;
+
+  try {
+    await assert.rejects(
+      evaluateScript.handler(
+        {
+          params: {
+            function: '() => { window.counter = (window.counter || 0) + 1; return 1; }',
+            mainWorld: true,
+            outputFile: existing,
+            confirmOverwrite: false,
+          },
+        },
+        createResponse([]) as never,
+        {
+          debuggerContext: {isEnabled: () => false, isPaused: () => false},
+          getSelectedFrame: () => ({
+            evaluate: async () => {
+              evaluateCalls++;
+              return JSON.stringify({type: 'json', data: '1'});
+            },
+          }),
+          saveFile: async () => {
+            throw new Error('saveFile must not be reached when preflight rejects');
+          },
+        } as never,
+      ),
+      (error: unknown) =>
+        error instanceof ToolError &&
+        error.code === 'CONFIRMATION_REQUIRED' &&
+        error.retryable === false,
+    );
+    assert.equal(evaluateCalls, 0);
+    assert.equal(await fs.readFile(existing, 'utf8'), '{"keep":true}');
+  } finally {
+    await fs.rm(root, {recursive: true, force: true});
+  }
+});
+
+test('evaluate_script reports that JavaScript already executed when post-eval save fails', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-script-postsave-'));
+  const outputPath = path.join(root, 'out.json');
+  let evaluateCalls = 0;
+
+  try {
+    await assert.rejects(
+      evaluateScript.handler(
+        {
+          params: {
+            function: '() => ({ok: true})',
+            mainWorld: true,
+            outputFile: outputPath,
+            confirmOverwrite: false,
+          },
+        },
+        createResponse([]) as never,
+        {
+          debuggerContext: {isEnabled: () => false, isPaused: () => false},
+          terminateExecution: async () => undefined,
+          getSelectedFrame: () => ({
+            evaluate: async () => {
+              evaluateCalls++;
+              return JSON.stringify({type: 'json', data: '{"ok":true}'});
+            },
+          }),
+          saveFile: async () => {
+            throw new ToolError('IO_ERROR', 'Disk full');
+          },
+        } as never,
+      ),
+      (error: unknown) =>
+        error instanceof ToolError &&
+        error.code === 'IO_ERROR' &&
+        error.retryable === false &&
+        error.message.includes('JavaScript executed successfully') &&
+        error.message.includes('Side effects may have already occurred'),
+    );
+    assert.equal(evaluateCalls, 1);
+  } finally {
+    await fs.rm(root, {recursive: true, force: true});
+  }
+});

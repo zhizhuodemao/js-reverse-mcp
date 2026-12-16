@@ -792,3 +792,39 @@ test('concurrent new-page setup shares the pending network CDP initialization', 
   await Promise.all([fromEvent, fromExplicitPath]);
   assert.equal(settled, true);
 });
+
+test('reqids are monotonic across pages and clears while getById stays page-scoped', () => {
+  const collector = createCollector();
+  const {page: pageA} = createFakePage();
+  const {page: pageB} = createFakePage();
+  collector.addPage(pageA);
+  collector.addPage(pageB);
+
+  const emitA = (req: HTTPRequest) =>
+    (pageA as unknown as {emit(e: string, a: unknown): void}).emit(
+      'request',
+      req,
+    );
+  const emitB = (req: HTTPRequest) =>
+    (pageB as unknown as {emit(e: string, a: unknown): void}).emit(
+      'request',
+      req,
+    );
+
+  const reqA1 = createFakeRequest('https://x/a1', pageA.mainFrame());
+  const reqB1 = createFakeRequest('https://x/b1', pageB.mainFrame());
+  emitA(reqA1);
+  emitB(reqB1);
+
+  const idA1 = collector.getIdForResource(reqA1);
+  const idB1 = collector.getIdForResource(reqB1);
+  assert.ok(idB1 > idA1, `Expected monotonic reqid across pages (${idB1} > ${idA1})`);
+  assert.equal(collector.getById(pageA, idA1), reqA1);
+  assert.throws(() => collector.getById(pageB, idA1), {code: 'NOT_FOUND'});
+
+  collector.clear(pageA);
+  const reqA2 = createFakeRequest('https://x/a2', pageA.mainFrame());
+  emitA(reqA2);
+  const idA2 = collector.getIdForResource(reqA2);
+  assert.ok(idA2 > idB1, `Expected monotonic reqid after clear (${idA2} > ${idB1})`);
+});

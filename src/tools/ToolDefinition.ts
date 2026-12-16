@@ -160,6 +160,7 @@ export interface Response<
 > {
   appendResponseLine(value: string): void;
   setStructuredContent(value: Data): void;
+  setSummary?(value: string): void;
   attachImage(value: ImageContentData): void;
 }
 
@@ -238,6 +239,11 @@ export type Context = Readonly<{
    */
   getWebSocketConnections(includePreservedData?: boolean): WebSocketData[];
   /**
+   * Returns true once if WebSocket capture was lazily initialized for the first
+   * time during the current tool invocation.
+   */
+  consumeWebSocketCaptureJustStarted?(): boolean;
+  /**
    * Get a WebSocket connection by stable ID.
    */
   getWebSocketById(wsid: number): WebSocketData;
@@ -269,6 +275,10 @@ export type Context = Readonly<{
    * Non-throwing selected-frame reader for inspection/recovery tools.
    */
   getSelectedFrameIfLive?(): Frame | undefined;
+  /**
+   * True when a previously selected child iframe was detached and not yet reset.
+   */
+  isFrameSelectionInvalidated?(): boolean;
   /**
    * True when the active debugger session is an independent OOPIF target.
    */

@@ -331,6 +331,11 @@ export const listBreakpoints = defineTool({
 
     if (entries.length === 0) {
       response.appendResponseLine('No active breakpoints.');
+      response.setSummary?.(
+        pauseOnExceptions === 'none'
+          ? '0 breakpoints'
+          : `0 breakpoints, pause on ${pauseOnExceptions} exceptions`,
+      );
       response.setStructuredContent({
         pauseOnExceptions,
         breakpoints: [],
@@ -338,6 +343,21 @@ export const listBreakpoints = defineTool({
       });
       return;
     }
+
+    const summaryParts = [
+      `${entries.length} ${entries.length === 1 ? 'breakpoint' : 'breakpoints'}`,
+    ];
+    if (breakpoints.length > 0) summaryParts.push(`${breakpoints.length} code`);
+    if (xhrBreakpoints.length > 0)
+      summaryParts.push(`${xhrBreakpoints.length} XHR`);
+    if (eventBreakpoints.length > 0)
+      summaryParts.push(`${eventBreakpoints.length} event`);
+    if (domBreakpoints.length > 0)
+      summaryParts.push(`${domBreakpoints.length} DOM`);
+    if (pauseOnExceptions !== 'none') {
+      summaryParts.push(`pause on ${pauseOnExceptions} exceptions`);
+    }
+    response.setSummary?.(summaryParts.join(', '));
 
     response.appendResponseLine(
       `Active breakpoints (${breakpoints.length} code, ${xhrBreakpoints.length} XHR/Fetch, ${eventBreakpoints.length} event, ${domBreakpoints.length} DOM):\n`,

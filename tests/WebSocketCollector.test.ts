@@ -366,3 +366,36 @@ test('sockets opened before DOMContentLoaded stay in the current document across
   assert.equal(collector.getData(page)[0].connection.status, 'closed');
   assert.equal(collector.getData(page, true).length, 2);
 });
+
+test('wsids are monotonic across pages while getById stays page-scoped', async () => {
+  const {collector, page: pageA, session: sessionA} = createFixture({
+    maxFrames: 10,
+    maxBytes: 1000,
+  });
+  const {page: pageB, session: sessionB} = createFixture({
+    maxFrames: 10,
+    maxBytes: 1000,
+  });
+  const collector2 = new WebSocketCollector(
+    {
+      pages: () => [pageB],
+      on: () => undefined,
+      off: () => undefined,
+    } as unknown as BrowserContext,
+    {
+      getSession: async () => sessionB as never,
+    } as unknown as CdpSessionProvider,
+  );
+  await collector.addPage(pageA);
+  await collector2.addPage(pageB);
+  createConnection(sessionA);
+  createConnection(sessionB);
+
+  const wsA = collector.getData(pageA)[0];
+  const wsB = collector2.getData(pageB)[0];
+  const idA = collector.getIdForResource(wsA);
+  const idB = collector2.getIdForResource(wsB);
+  assert.ok(idB > idA, `Expected monotonic wsid across pages (${idB} > ${idA})`);
+  assert.equal(collector.getById(pageA, idA), wsA);
+  assert.throws(() => collector2.getById(pageB, idA), {code: 'NOT_FOUND'});
+});

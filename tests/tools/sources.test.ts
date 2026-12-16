@@ -185,3 +185,139 @@ test('get_script_source rejects invalid line, offset, length, and conflicting se
     );
   }
 });
+
+test('search_in_sources reports search coverage and rejects when all candidate scripts fail', async () => {
+  await assert.rejects(
+    searchInSources.handler(
+      {params: zod.object(searchInSources.schema).parse({query: 'secret'})},
+      {
+        appendResponseLine: () => undefined,
+        setStructuredContent: () => undefined,
+      } as never,
+      {
+        debuggerContext: {
+          isEnabled: () => true,
+          searchInScripts: async () => ({
+            query: 'secret',
+            matches: [],
+            searchedScripts: 0,
+            failedScripts: 2,
+          }),
+        },
+      } as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError &&
+      error.code === 'CDP_ERROR' &&
+      error.message.includes('all 2 candidate script(s)'),
+  );
+
+  const lines: string[] = [];
+  const structured: Record<string, unknown> = {};
+  await searchInSources.handler(
+    {params: zod.object(searchInSources.schema).parse({query: 'secret'})},
+    {
+      appendResponseLine: (line: string) => lines.push(line),
+      setStructuredContent: (value: Record<string, unknown>) =>
+        Object.assign(structured, value),
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        searchInScripts: async () => ({
+          query: 'secret',
+          matches: [],
+          searchedScripts: 5,
+          failedScripts: 1,
+        }),
+      },
+    } as never,
+  );
+  assert.equal(structured.searchedScripts, 5);
+  assert.equal(structured.failedScripts, 1);
+  assert.equal(structured.totalMatches, 0);
+  assert.match(lines.join('\n'), /1 script\(s\) could not be searched/);
+});
+
+test('search_in_sources computes exact raw columnNumber and offset across CRLF, CJK, emoji, regex, and multiple occurrences while caching source reads', async () => {
+  const rawSource =
+    '  const a = 1;\r\n' +
+    '    const label = "🚀你好"; window.zzProbe = 1; window.zzProbe = 2;\r\n' +
+    '  window.ZZPROBE = 3;';
+  let sourceFetchCount = 0;
+  const structured: Record<string, unknown> = {};
+
+  await searchInSources.handler(
+    {
+      params: zod.object(searchInSources.schema).parse({
+        query: 'window\\.zzprobe',
+        isRegex: true,
+        caseSensitive: false,
+      }),
+    },
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (value: Record<string, unknown>) =>
+        Object.assign(structured, value),
+    } as never,
+    {
+      debuggerContext: {
+        isEnabled: () => true,
+        searchInScripts: async () => ({
+          query: 'window\\.zzprobe',
+          searchedScripts: 1,
+          failedScripts: 0,
+          matches: [
+            {
+              scriptId: 'sc-42',
+              url: 'https://example.test/app.js',
+              lineNumber: 1,
+              lineContent:
+                '    const label = "🚀你好"; window.zzProbe = 1; window.zzProbe = 2;',
+            },
+            {
+              scriptId: 'sc-42',
+              url: 'https://example.test/app.js',
+              lineNumber: 2,
+              lineContent: '  window.ZZPROBE = 3;',
+            },
+          ],
+        }),
+        getScriptSource: async () => {
+          sourceFetchCount++;
+          return {scriptSource: rawSource};
+        },
+      },
+    } as never,
+  );
+
+  // One script source fetch shared across both matches in the same script.
+  assert.equal(sourceFetchCount, 1);
+  const matches = structured.matches as Array<{
+    lineNumber: number;
+    columnNumber: number;
+    offset: number;
+  }>;
+  assert.equal(matches.length, 2);
+
+  // Line 2 (0-based line 1): raw line keeps leading 4 spaces and UTF-16 length of "🚀你好".
+  const line1ExpectedOffset = rawSource.indexOf('window.zzProbe = 1');
+  const line1Start = rawSource.indexOf('\r\n') + 2;
+  assert.equal(matches[0].lineNumber, 2);
+  assert.equal(matches[0].columnNumber, line1ExpectedOffset - line1Start);
+  assert.equal(matches[0].offset, line1ExpectedOffset);
+  assert.equal(
+    rawSource.substring(matches[0].offset, matches[0].offset + 14),
+    'window.zzProbe',
+  );
+
+  // Line 3 (0-based line 2): leading 2 spaces preserved (not trimmed!).
+  const line2ExpectedOffset = rawSource.indexOf('window.ZZPROBE');
+  assert.equal(matches[1].lineNumber, 3);
+  assert.equal(matches[1].columnNumber, 2);
+  assert.equal(matches[1].offset, line2ExpectedOffset);
+  assert.equal(
+    rawSource.substring(matches[1].offset, matches[1].offset + 14),
+    'window.ZZPROBE',
+  );
+});

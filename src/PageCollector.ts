@@ -16,6 +16,7 @@ import type {
   Page,
   Response as HTTPResponse,
 } from './third_party/index.js';
+import {ToolError} from './ToolError.js';
 import {createPositiveIdGenerator} from './utils/idGenerator.js';
 
 /**
@@ -168,6 +169,13 @@ class BodyCaptureTimeoutError extends Error {}
  */
 const MAX_INITIATOR_ENTRIES = 5000;
 
+/**
+ * Process-wide monotonic ID generator for PageCollector resources (reqids).
+ * Shared across all pages, clears, page closes, and collector rebuilds so an ID
+ * from one page or earlier capture can never alias a resource on another page.
+ */
+const nextPageResourceId = createPositiveIdGenerator();
+
 type WithSymbolId<T> = T & {
   [stableIdSymbol]?: number;
 };
@@ -232,7 +240,6 @@ export class PageCollector<T> {
     if (this.storage.has(page)) {
       return;
     }
-    const idGenerator = createPositiveIdGenerator();
     const storedLists: Array<Array<WithSymbolId<T>>> = [[]];
     this.storage.set(page, storedLists);
     const onClose = () => this.cleanupPageDestroyed(page);
@@ -241,7 +248,7 @@ export class PageCollector<T> {
 
     const listeners = this.#listenersInitializer(value => {
       const withId = value as WithSymbolId<T>;
-      withId[stableIdSymbol] = idGenerator();
+      withId[stableIdSymbol] = nextPageResourceId();
       this.store(page, withId);
     });
 
@@ -330,7 +337,7 @@ export class PageCollector<T> {
   getById(page: Page, stableId: number): T {
     const navigations = this.storage.get(page);
     if (!navigations) {
-      throw new Error('No requests found for selected page');
+      throw new ToolError('NOT_FOUND', 'No requests found for selected page');
     }
 
     const item = this.find(page, item => item[stableIdSymbol] === stableId);
@@ -339,7 +346,7 @@ export class PageCollector<T> {
       return item;
     }
 
-    throw new Error('Request not found for selected page');
+    throw new ToolError('NOT_FOUND', 'Request not found for selected page');
   }
 
   find(

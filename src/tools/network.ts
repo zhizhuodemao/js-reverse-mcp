@@ -158,6 +158,7 @@ export const listNetworkRequests = defineTool({
     for (const line of rendered.lines) {
       response.appendResponseLine(line);
     }
+    response.setSummary?.(rendered.summary);
     response.setStructuredContent(rendered.data);
   },
 });
@@ -191,6 +192,7 @@ export const getNetworkRequest = defineTool({
     for (const line of rendered.lines) {
       response.appendResponseLine(line);
     }
+    response.setSummary?.(rendered.summary);
     response.setStructuredContent(rendered.data);
   },
 });

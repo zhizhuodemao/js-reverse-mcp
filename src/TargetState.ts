@@ -279,6 +279,18 @@ export class TargetState {
   }
 
   /**
+   * Returns true when a previously selected child iframe has been detached and
+   * the caller has not yet explicitly re-selected a live frame.
+   */
+  isFrameSelectionInvalidated(): boolean {
+    const page = this.#selectedPage;
+    if (!page || page.isClosed()) {
+      return false;
+    }
+    return this.getSelectedFrameIfLive() === undefined;
+  }
+
+  /**
    * Returns the selected child frame if one is active and live, or undefined
    * when the main frame is selected or the child frame is invalidated.
    */

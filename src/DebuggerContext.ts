@@ -79,6 +79,8 @@ export interface SearchMatch {
 export interface SearchResult {
   query: string;
   matches: SearchMatch[];
+  searchedScripts: number;
+  failedScripts: number;
 }
 
 export interface CallFrame {
@@ -998,6 +1000,8 @@ export class DebuggerContext {
     const {caseSensitive = false, isRegex = false, urlFilter} = options;
     const lowerFilter = urlFilter ? urlFilter.toLowerCase() : undefined;
     const matches: SearchMatch[] = [];
+    let searchedScripts = 0;
+    let failedScripts = 0;
 
     // Search in matching scripts
     for (const script of this.#scripts.values()) {
@@ -1014,6 +1018,7 @@ export class DebuggerContext {
           caseSensitive,
           isRegex,
         });
+        searchedScripts++;
 
         for (const match of result.result) {
           matches.push({
@@ -1024,11 +1029,12 @@ export class DebuggerContext {
           });
         }
       } catch {
-        // Skip scripts that can't be searched (e.g., wasm)
+        // Track scripts that could not be searched (e.g., wasm or detached)
+        failedScripts++;
       }
     }
 
-    return {query, matches};
+    return {query, matches, searchedScripts, failedScripts};
   }
 
   #onFrameDetached = ({frameId}: Protocol.Page.FrameDetachedEvent): void => {

@@ -357,6 +357,64 @@ test('source search pre-filters scripts by urlFilter before sending CDP searchIn
   );
   assert.equal(unfilteredCalls.length, 101);
   assert.equal(unfiltered.matches.length, 101);
+  assert.equal(unfiltered.searchedScripts, 101);
+  assert.equal(unfiltered.failedScripts, 0);
+});
+
+test('searchInScripts distinguishes searchedScripts, failedScripts, and user-filtered scripts', async () => {
+  const handlers = new Map<string, Set<(params: unknown) => void>>();
+  const session = {
+    on(event: string, handler: (params: unknown) => void) {
+      let set = handlers.get(event);
+      if (!set) {
+        set = new Set();
+        handlers.set(event, set);
+      }
+      set.add(handler);
+    },
+    off(event: string, handler: (params: unknown) => void) {
+      handlers.get(event)?.delete(handler);
+    },
+    async send(method: string, params?: Record<string, unknown>) {
+      if (method === 'Debugger.searchInContent') {
+        if (params?.scriptId === 's-fail') {
+          throw new Error('WASM script not searchable');
+        }
+        return {result: []};
+      }
+      return {};
+    },
+  };
+  const emit = (event: string, params: unknown) => {
+    for (const h of handlers.get(event) ?? []) h(params);
+  };
+  const context = new DebuggerContext();
+  await context.enable(session as never);
+  emit('Debugger.scriptParsed', {
+    scriptId: 's-ok',
+    url: 'https://example.test/app.js',
+    hash: 'h1',
+  });
+  emit('Debugger.scriptParsed', {
+    scriptId: 's-fail',
+    url: 'https://example.test/app-wasm.js',
+    hash: 'h2',
+  });
+  emit('Debugger.scriptParsed', {
+    scriptId: 's-excluded',
+    url: 'https://other.test/vendor.js',
+    hash: 'h3',
+  });
+
+  const partial = await context.searchInScripts('needle', {urlFilter: 'app'});
+  assert.equal(partial.searchedScripts, 1);
+  assert.equal(partial.failedScripts, 1);
+
+  const allFailed = await context.searchInScripts('needle', {
+    urlFilter: 'app-wasm',
+  });
+  assert.equal(allFailed.searchedScripts, 0);
+  assert.equal(allFailed.failedScripts, 1);
 });
 
 test('step send failure cleans up pause listeners without leaving dangling waiters', async () => {

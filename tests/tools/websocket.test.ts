@@ -12,7 +12,10 @@ import {
   getHead4B,
 } from '../../src/domains/websocket/analyzeTraffic.js';
 import {ToolError} from '../../src/ToolError.js';
-import {getWebSocketMessages} from '../../src/tools/websocket.js';
+import {
+  getWebSocketMessages,
+  listWebSocketConnections,
+} from '../../src/tools/websocket.js';
 
 test('WebSocket traffic summary cache is read and written with frame version', async () => {
   const cacheReads: Array<[number, number]> = [];
@@ -219,4 +222,75 @@ test('WebSocket getHead4B uses first 4 UTF-8 bytes for multibyte text frames', (
   assert.equal(summary.groups[0].id, 'A');
   assert.equal(summary.groups[0].head4B, 'e4b8ade6');
   assert.equal(summary.groups[0].count, 2);
+});
+
+test('list_websocket_connections emits captureJustStarted and totalUnfiltered only when applicable', async () => {
+  const wsA = {
+    connection: {
+      requestId: 'ws-a',
+      url: 'wss://example.test/chat',
+      status: 'open' as const,
+      createdAt: 1,
+    },
+    frames: [],
+    version: 0,
+  };
+  const wsB = {
+    connection: {
+      requestId: 'ws-b',
+      url: 'wss://example.test/metrics',
+      status: 'closed' as const,
+      createdAt: 2,
+    },
+    frames: [],
+    version: 0,
+  };
+
+  let justStarted = true;
+  const run = async (params: Record<string, unknown>, list = [wsA, wsB]) => {
+    const structured: Record<string, unknown> = {};
+    let summary = '';
+    await listWebSocketConnections.handler(
+      {params} as never,
+      {
+        appendResponseLine: () => undefined,
+        setSummary: (value: string) => {
+          summary = value;
+        },
+        setStructuredContent: (value: Record<string, unknown>) =>
+          Object.assign(structured, value),
+      } as never,
+      {
+        consumeWebSocketCaptureJustStarted: () => {
+          const val = justStarted;
+          justStarted = false;
+          return val;
+        },
+        getWebSocketConnections: () => list,
+        getWebSocketStableId: (ws: typeof wsA) => (ws === wsA ? 101 : 102),
+      } as never,
+    );
+    return {structured, summary};
+  };
+
+  // First call: capture just started, empty list
+  const first = await run({}, []);
+  assert.equal(first.structured.captureJustStarted, true);
+  assert.equal('totalUnfiltered' in first.structured, false);
+  assert.match(first.summary, /0 connections, capture just started/);
+
+  // Second call: normal unfiltered list omits both exception/filter-only fields
+  const second = await run({}, [wsA, wsB]);
+  assert.equal('captureJustStarted' in second.structured, false);
+  assert.equal('totalUnfiltered' in second.structured, false);
+  assert.equal(second.summary, '2 connections, 1 open');
+
+  // Filtered call that hides a connection includes totalUnfiltered
+  const filtered = await run({urlFilter: 'chat'}, [wsA, wsB]);
+  assert.equal(filtered.structured.totalUnfiltered, 2);
+  assert.equal((filtered.structured.connections as unknown[]).length, 1);
+
+  // Filtered call that matches everything omits totalUnfiltered
+  const allMatched = await run({urlFilter: 'example.test'}, [wsA, wsB]);
+  assert.equal('totalUnfiltered' in allMatched.structured, false);
 });

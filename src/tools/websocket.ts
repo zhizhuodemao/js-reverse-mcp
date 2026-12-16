@@ -49,6 +49,8 @@ export const listWebSocketConnections = defineTool({
       }),
     ),
     pagination: PAGINATION_OUTPUT_SCHEMA,
+    captureJustStarted: zod.literal(true).optional(),
+    totalUnfiltered: zod.number().int().optional(),
   }),
   schema: {
     urlFilter: zod
@@ -76,15 +78,21 @@ export const listWebSocketConnections = defineTool({
       .describe('Zero-based page index (default: 0).'),
   },
   handler: async (request, response, context) => {
-    let connections = context.getWebSocketConnections(
+    const captureJustStarted =
+      context.consumeWebSocketCaptureJustStarted?.() ?? false;
+    const allConnections = context.getWebSocketConnections(
       request.params.includePreservedConnections,
     );
+    let connections = allConnections;
     if (request.params.urlFilter) {
       const filterPattern = request.params.urlFilter.toLowerCase();
       connections = connections.filter(ws =>
         ws.connection.url.toLowerCase().includes(filterPattern),
       );
     }
+    const filteredOut =
+      Boolean(request.params.urlFilter) &&
+      connections.length < allConnections.length;
 
     const paginated = paginateOrThrow(
       connections,
@@ -96,6 +104,16 @@ export const listWebSocketConnections = defineTool({
     );
 
     response.appendResponseLine('## WebSocket connections');
+    if (captureJustStarted) {
+      response.appendResponseLine(
+        'WebSocket capture started on this call (connections opened earlier are not retroactively captured).',
+      );
+    }
+    if (filteredOut) {
+      response.appendResponseLine(
+        `Matched ${connections.length} of ${allConnections.length} captured connection(s).`,
+      );
+    }
     if (connections.length) {
       for (const line of renderPaginationInfoLines(paginated)) {
         response.appendResponseLine(line);
@@ -109,6 +127,22 @@ export const listWebSocketConnections = defineTool({
       response.appendResponseLine('<no WebSocket connections found>');
     }
 
+    const openCount = connections.filter(
+      ws => ws.connection.status === 'open',
+    ).length;
+    const connWord = connections.length === 1 ? 'connection' : 'connections';
+    const summaryParts = [`${connections.length} ${connWord}`];
+    if (openCount > 0) {
+      summaryParts.push(`${openCount} open`);
+    }
+    if (filteredOut) {
+      summaryParts.push(`${allConnections.length} unfiltered`);
+    }
+    if (captureJustStarted) {
+      summaryParts.push('capture just started');
+    }
+    response.setSummary?.(summaryParts.join(', '));
+
     response.setStructuredContent({
       connections: paginated.items.map(ws => ({
         wsid: context.getWebSocketStableId(ws),
@@ -118,6 +152,8 @@ export const listWebSocketConnections = defineTool({
         version: ws.version,
       })),
       pagination: paginated.meta,
+      ...(captureJustStarted ? {captureJustStarted: true} : {}),
+      ...(filteredOut ? {totalUnfiltered: allConnections.length} : {}),
     });
   },
 });

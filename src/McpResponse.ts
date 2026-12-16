@@ -15,9 +15,17 @@ export class McpResponse implements Response {
   #textResponseLines: string[] = [];
   #images: ImageContentData[] = [];
   #structuredData: Record<string, unknown> = {};
+  #summary?: string;
 
   setStructuredContent(value: Record<string, unknown>): void {
     this.#structuredData = {...this.#structuredData, ...value};
+  }
+
+  setSummary(value: string): void {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      this.#summary = trimmed;
+    }
   }
 
   createStructuredContent(toolName: string): Record<string, unknown> {
@@ -25,6 +33,7 @@ export class McpResponse implements Response {
       ok: true,
       tool: toolName,
       summary:
+        this.#summary ??
         this.#textResponseLines.find(line => line.trim().length > 0) ??
         `${toolName} completed`,
       data: this.#structuredData,

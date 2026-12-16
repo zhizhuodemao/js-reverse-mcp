@@ -121,16 +121,28 @@ test('readNetworkRequestDetail reads request metadata and response at most once'
 
   const rendered = renderNetworkRequestDetail(detail);
   assert.match(rendered.lines.join('\n'), /OUT_OF_STOCK/);
-  assert.deepEqual(rendered.data, {
-    request: {
-      reqid: 4,
-      url: 'https://example.test/api',
-      method: 'GET',
-      resourceType: 'fetch',
-      status: '[success - 200]',
-      pending: false,
-    },
-  });
+  assert.equal(
+    rendered.summary,
+    'GET https://example.test/api [success - 200]',
+  );
+  const structuredReq = rendered.data.request as Record<string, unknown>;
+  assert.equal(structuredReq.reqid, 4);
+  assert.equal(structuredReq.url, 'https://example.test/api');
+  assert.equal(structuredReq.method, 'GET');
+  assert.equal(structuredReq.resourceType, 'fetch');
+  assert.equal(structuredReq.status, '[success - 200]');
+  assert.equal(structuredReq.pending, false);
+  assert.deepEqual(structuredReq.requestHeaders, ['- Accept:*/*']);
+  assert.deepEqual(structuredReq.responseHeaders, [
+    '- content-type:text/plain',
+  ]);
+  assert.match(String(structuredReq.responseBody), /OUT_OF_STOCK/);
+  assert.ok(Array.isArray(structuredReq.timing));
+  assert.ok(
+    (structuredReq.timing as string[]).some(line =>
+      line.includes('Duration: 3ms'),
+    ),
+  );
 });
 
 test('renderNetworkRequestDetail distinguishes running vs paused pending requests purely', () => {
@@ -162,6 +174,43 @@ test('renderNetworkRequestDetail distinguishes running vs paused pending request
     debuggerPaused: true,
   });
   assert.match(paused.lines.join('\n'), /pause_or_resume\(action="resume"\)/);
+  assert.equal(running.data.request.debuggerPaused, false);
+  assert.equal(paused.data.request.debuggerPaused, true);
+});
+
+test('renderNetworkRequestDetail exposes Set-Cookie, failure, redirects, and exportHints in structured data', () => {
+  const rendered = renderNetworkRequestDetail({
+    reqid: 9,
+    url: 'https://example.test/login',
+    method: 'POST',
+    resourceType: 'fetch',
+    status: '[failed - net::ERR_FAILED]',
+    pending: false,
+    debuggerPaused: false,
+    timingLines: ['- Duration: 12ms'],
+    requestHeaderLines: ['- authorization:[REDACTED]'],
+    requestBody: '{"u":"alice"}',
+    responseHeaderLines: ['- content-type:application/json'],
+    setCookieLines: ['- set-cookie:sid=abc; HttpOnly'],
+    responseBody: '<truncated>',
+    failureText: 'net::ERR_FAILED',
+    exportHints: ['responseBody truncated at 4096 bytes'],
+    redirectChainLines: ['reqid=8 GET https://example.test/old [success - 302]'],
+  });
+  assert.deepEqual(rendered.data.request.requestHeaders, [
+    '- authorization:[REDACTED]',
+  ]);
+  assert.equal(rendered.data.request.requestBody, '{"u":"alice"}');
+  assert.deepEqual(rendered.data.request.setCookie, [
+    '- set-cookie:sid=abc; HttpOnly',
+  ]);
+  assert.equal(rendered.data.request.failureText, 'net::ERR_FAILED');
+  assert.deepEqual(rendered.data.request.exportHints, [
+    'responseBody truncated at 4096 bytes',
+  ]);
+  assert.deepEqual(rendered.data.request.redirectChain, [
+    'reqid=8 GET https://example.test/old [success - 302]',
+  ]);
 });
 
 test('listNetworkRequestsView shows newest first without mutating storage and skips response bodies', async () => {

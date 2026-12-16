@@ -93,6 +93,7 @@ const PAGES_SNAPSHOT_DATA_SHAPE = {
       name: zod.string(),
     })
     .optional(),
+  frameSelectionInvalidated: zod.literal(true).optional(),
 };
 
 const PAGES_SNAPSHOT_OUTPUT_SCHEMA = createToolOutputSchema(
@@ -398,5 +399,8 @@ export const navigatePage = defineTool({
         : ('paused' as const),
       paused: !navigationCompleted,
     });
+    response.setSummary?.(
+      navigationCompleted ? navSpec.onCompleteLine() : navSpec.pausedLine,
+    );
   },
 });

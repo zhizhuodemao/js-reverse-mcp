@@ -1020,12 +1020,14 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     // Initialize lazy WebSocket capability first, then open WS page.
     const initWs = await callTool('list_websocket_connections', {});
     assert.equal(initWs.isError, false);
+    assert.equal(initWs.structured?.data?.captureJustStarted, true);
 
     await callTool('new_page', {url: `${baseUrl}/ws-page`});
 
     let connections: Array<{wsid: number; frameCount: number}> = [];
     for (let i = 0; i < 40; i++) {
       const listed = await callTool('list_websocket_connections', {});
+      assert.equal(listed.structured?.data?.captureJustStarted, undefined);
       connections =
         (listed.structured?.data?.connections as Array<{
           wsid: number;
@@ -1315,11 +1317,32 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       maxLineLength: 80,
     });
     assert.equal(regexSearch.isError, false);
+    assert.ok((regexSearch.structured?.data?.searchedScripts as number) >= 1);
+    assert.equal(regexSearch.structured?.data?.failedScripts, 0);
     const regexMatches = regexSearch.structured?.data?.matches as Array<{
+      scriptId: string;
+      lineNumber: number;
+      columnNumber?: number;
+      offset?: number;
       lineContent: string;
     }>;
     assert.equal(regexMatches.length, 1);
     assert.match(regexMatches[0].lineContent, /markerFixture42/);
+    assert.equal(typeof regexMatches[0].columnNumber, 'number');
+    assert.equal(typeof regexMatches[0].offset, 'number');
+    // Feed returned offset directly into get_script_source to verify exact coordinate alignment.
+    const slicedSource = await callTool('get_script_source', {
+      scriptId: regexMatches[0].scriptId,
+      offset: regexMatches[0].offset,
+      length: 40,
+    });
+    assert.equal(slicedSource.isError, false, slicedSource.text);
+    assert.ok(
+      String(slicedSource.structured?.data?.source).startsWith(
+        'markerFixture42',
+      ),
+      `Expected offset slice to start with markerFixture42, got: ${slicedSource.structured?.data?.source}`,
+    );
 
     // #08: emulate_device failure (invalid timezoneId) rolls back earlier
     // overrides so the browser does not retain a half-applied mobile UA.
@@ -2152,5 +2175,131 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
       mainWorld: true,
     });
     assert.equal(target.structured?.data?.value, true);
+  });
+
+  await test('AI-native multi-turn contracts: preflight outputFile, cross-page IDs, invalidated frame snapshot, and rich network detail', async () => {
+    // 1. Existing outputFile without confirmOverwrite must NOT execute JavaScript.
+    await callTool('navigate_page', {url: `${baseUrl}/b`});
+    const existingPath = path.join(tmpOutDir, 'preflight-existing.json');
+    await fs.writeFile(existingPath, '{"original":true}');
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => { window.__preflightCounter = 0; return 0; }',
+    });
+    const rejectedEval = await callTool('evaluate_script', {
+      mainWorld: true,
+      outputFile: existingPath,
+      function:
+        '() => { window.__preflightCounter = (window.__preflightCounter || 0) + 1; return window.__preflightCounter; }',
+    });
+    assert.equal(rejectedEval.isError, true);
+    assert.equal(rejectedEval.structured?.error?.code, 'CONFIRMATION_REQUIRED');
+    const counterAfterReject = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => window.__preflightCounter',
+    });
+    assert.equal(counterAfterReject.structured?.data?.value, 0);
+    assert.equal(await fs.readFile(existingPath, 'utf8'), '{"original":true}');
+
+    // 2. Rich get_network_request structuredContent independently supports analysis,
+    //    and reqid from Page A returns NOT_FOUND on Page B instead of aliasing.
+    await callTool('navigate_page', {url: `${baseUrl}/a`});
+    const listPageA = await callTool('list_network_requests', {
+      urlFilter: '/a',
+    });
+    assert.equal(listPageA.isError, false);
+    assert.doesNotMatch(String(listPageA.structured?.summary), /^## /);
+    const pageAReqs = listPageA.structured?.data?.requests as Array<{
+      reqid: number;
+    }>;
+    assert.ok(pageAReqs.length >= 1);
+    const pageAReqId = pageAReqs[0].reqid;
+
+    const detailA = await callTool('get_network_request', {reqid: pageAReqId});
+    assert.equal(detailA.isError, false);
+    const detailData = detailA.structured?.data?.request as Record<
+      string,
+      unknown
+    >;
+    assert.ok(Array.isArray(detailData.requestHeaders));
+    assert.ok(Array.isArray(detailData.responseHeaders));
+    assert.ok(Array.isArray(detailData.timing));
+    assert.equal(typeof detailData.responseBody, 'string');
+    assert.ok(
+      Array.isArray(detailData.setCookie) &&
+        (detailData.setCookie as string[]).some(line =>
+          line.includes('sid=secret-http-only'),
+        ),
+    );
+
+    const newTab = await callTool('new_page', {url: `${baseUrl}/b`});
+    assert.equal(newTab.isError, false);
+    const crossPageLookup = await callTool('get_network_request', {
+      reqid: pageAReqId,
+    });
+    assert.equal(crossPageLookup.isError, true);
+    assert.equal(crossPageLookup.structured?.error?.code, 'NOT_FOUND');
+    const listPageB = await callTool('list_network_requests', {});
+    const pageBReqs = listPageB.structured?.data?.requests as Array<{
+      reqid: number;
+    }>;
+    assert.ok(pageBReqs.every(r => r.reqid !== pageAReqId));
+
+    // Close the temporary tab so page indices stay clean.
+    const tabsSnapshot = (await callTool('list_pages', {})).structured?.data
+      ?.pages as Array<{pageIdx: number; selected: boolean}>;
+    const selectedTab = tabsSnapshot.find(p => p.selected);
+    assert.ok(selectedTab && selectedTab.pageIdx > 0);
+    await callTool('close_page', {pageIdx: selectedTab.pageIdx});
+
+    // 3. Detached selected iframe sets frameSelectionInvalidated: true in list_pages
+    //    and omits it in normal state.
+    await callTool('navigate_page', {url: `${baseUrl}/a`});
+    const normalPages = await callTool('list_pages', {});
+    assert.equal(
+      normalPages.structured?.data?.frameSelectionInvalidated,
+      undefined,
+    );
+    assert.match(
+      String(normalPages.structured?.summary),
+      /\d+ pages?, selected page \d+/,
+    );
+
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => { const f = document.createElement("iframe"); f.id = "ephemeral-frame"; f.src = "/b"; document.body.appendChild(f); return true; }',
+    });
+    let ephemeralIdx = -1;
+    for (let i = 0; i < 40; i++) {
+      const frames = (await callTool('list_frames', {})).structured?.data
+        ?.frames as Array<{frameIdx: number; url: string}>;
+      const found = frames.find(f => f.url.endsWith('/b'));
+      if (found) {
+        ephemeralIdx = found.frameIdx;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    assert.ok(ephemeralIdx > 0, 'Expected ephemeral child iframe');
+    await callTool('select_frame', {frameIdx: ephemeralIdx});
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => { window.frameElement?.remove(); return true; }',
+    });
+    const invalidatedPages = await callTool('list_pages', {});
+    assert.equal(
+      invalidatedPages.structured?.data?.frameSelectionInvalidated,
+      true,
+    );
+    assert.match(invalidatedPages.text, /Invalidated/);
+
+    // Reset back to main frame and confirm normal snapshot omits the flag again.
+    await callTool('select_frame', {frameIdx: 0});
+    const restoredPages = await callTool('list_pages', {});
+    assert.equal(
+      restoredPages.structured?.data?.frameSelectionInvalidated,
+      undefined,
+    );
   });
 });

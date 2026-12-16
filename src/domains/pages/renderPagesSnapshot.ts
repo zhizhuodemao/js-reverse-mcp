@@ -21,6 +21,7 @@ export interface PagesSnapshotContext {
   getSelectedPage(): Page;
   getSelectedFrame(): Frame;
   getSelectedFrameIfLive?(): Frame | undefined;
+  isFrameSelectionInvalidated?(): boolean;
 }
 
 export interface PageSnapshotEntry {
@@ -34,10 +35,12 @@ export interface PagesSnapshotResult {
   startIndex: number;
   endIndex: number;
   meta: PaginationMeta;
+  selectedPageIdx?: number;
   selectedFrame?: {
     url: string;
     name: string;
   };
+  frameSelectionInvalidated?: true;
 }
 
 export async function readPagesSnapshot(
@@ -48,17 +51,33 @@ export async function readPagesSnapshot(
   const pages = context.getPages();
   const paginated = paginateOrThrow(pages, pagination);
 
+  let selectedPageIdx: number | undefined;
+  for (let i = 0; i < pages.length; i++) {
+    if (context.isPageSelected(pages[i])) {
+      selectedPageIdx = i;
+      break;
+    }
+  }
+
   let selectedFrameInfo: {url: string; name: string} | undefined;
+  let frameSelectionInvalidated = false;
   if (pages.length > 0) {
     const selectedFrame = context.getSelectedFrameIfLive
       ? context.getSelectedFrameIfLive()
       : context.getSelectedFrame();
-    const mainFrame = context.getSelectedPage().mainFrame();
-    if (selectedFrame && selectedFrame !== mainFrame) {
-      selectedFrameInfo = {
-        url: selectedFrame.url(),
-        name: selectedFrame.name(),
-      };
+    if (
+      context.isFrameSelectionInvalidated?.() ||
+      (context.getSelectedFrameIfLive && selectedFrame === undefined)
+    ) {
+      frameSelectionInvalidated = true;
+    } else if (selectedFrame) {
+      const mainFrame = context.getSelectedPage().mainFrame();
+      if (selectedFrame !== mainFrame) {
+        selectedFrameInfo = {
+          url: selectedFrame.url(),
+          name: selectedFrame.name(),
+        };
+      }
     }
   }
 
@@ -71,7 +90,9 @@ export async function readPagesSnapshot(
     startIndex: paginated.startIndex,
     endIndex: paginated.endIndex,
     meta: paginated.meta,
+    ...(selectedPageIdx !== undefined ? {selectedPageIdx} : {}),
     selectedFrame: selectedFrameInfo,
+    ...(frameSelectionInvalidated ? {frameSelectionInvalidated: true} : {}),
   };
 }
 
@@ -83,6 +104,7 @@ export interface PagesSnapshotData {
     url: string;
     name: string;
   };
+  frameSelectionInvalidated?: true;
 }
 
 /**
@@ -91,6 +113,7 @@ export interface PagesSnapshotData {
 export function renderPagesSnapshot(snapshot: PagesSnapshotResult): {
   lines: string[];
   data: PagesSnapshotData;
+  summary: string;
 } {
   const lines = [
     '## Pages',
@@ -107,15 +130,36 @@ export function renderPagesSnapshot(snapshot: PagesSnapshotResult): {
       : '';
     lines.push('## Selected Frame');
     lines.push(`${snapshot.selectedFrame.url}${name}`);
+  } else if (snapshot.frameSelectionInvalidated) {
+    lines.push('## Selected Frame');
+    lines.push('Invalidated (previously selected iframe was detached)');
+  }
+
+  const totalPages = snapshot.meta.totalItems;
+  const pageWord = totalPages === 1 ? 'page' : 'pages';
+  const summaryParts = [`${totalPages} ${pageWord}`];
+  if (snapshot.selectedPageIdx !== undefined) {
+    summaryParts.push(`selected page ${snapshot.selectedPageIdx}`);
+  }
+  if (snapshot.frameSelectionInvalidated) {
+    summaryParts.push('frame selection invalidated');
+  } else if (snapshot.selectedFrame) {
+    summaryParts.push(
+      `frame ${snapshot.selectedFrame.name || snapshot.selectedFrame.url}`,
+    );
   }
 
   return {
     lines,
+    summary: summaryParts.join(', '),
     data: {
       pages: snapshot.items,
       pagination: snapshot.meta,
       ...(snapshot.selectedFrame
         ? {selectedFrame: snapshot.selectedFrame}
+        : {}),
+      ...(snapshot.frameSelectionInvalidated
+        ? {frameSelectionInvalidated: true}
         : {}),
     },
   };
@@ -134,6 +178,7 @@ export async function appendPagesSnapshot<
   for (const line of rendered.lines) {
     response.appendResponseLine(line);
   }
+  response.setSummary?.(rendered.summary);
   response.setStructuredContent({
     ...rendered.data,
     ...(extra ?? ({} as Extra)),

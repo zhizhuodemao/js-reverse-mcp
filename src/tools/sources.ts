@@ -22,6 +22,62 @@ import {
 const INLINE_SOURCE_LIMIT = 4000;
 const DEFAULT_OFFSET_LENGTH = 1000;
 
+interface ScriptLineIndex {
+  raw: string;
+  lineStarts: number[];
+}
+
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Computes 0-based UTF-16 character start offsets for every line in raw source,
+ * matching String.prototype.substring offsets used by get_script_source.
+ * Handles LF (\n), CRLF (\r\n), and lone CR (\r) line breaks.
+ */
+function buildScriptLineIndex(raw: string): ScriptLineIndex {
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code === 10) {
+      lineStarts.push(i + 1);
+    } else if (code === 13 && raw.charCodeAt(i + 1) !== 10) {
+      lineStarts.push(i + 1);
+    }
+  }
+  return {raw, lineStarts};
+}
+
+function getRawLineAt(index: ScriptLineIndex, lineNumber: number): string {
+  const start = index.lineStarts[lineNumber];
+  if (start === undefined) {
+    return '';
+  }
+  let end =
+    lineNumber + 1 < index.lineStarts.length
+      ? index.lineStarts[lineNumber + 1]
+      : index.raw.length;
+  if (end > start && index.raw.charCodeAt(end - 1) === 10) {
+    end--;
+  }
+  if (end > start && index.raw.charCodeAt(end - 1) === 13) {
+    end--;
+  }
+  return index.raw.substring(start, end);
+}
+
+function findFirstMatchInLine(
+  line: string,
+  matcher: RegExp,
+): {index: number; length: number} | undefined {
+  const result = matcher.exec(line);
+  if (!result) {
+    return undefined;
+  }
+  return {index: result.index, length: result[0].length};
+}
+
 /**
  * List all loaded JavaScript scripts in the current page.
  */
@@ -561,7 +617,7 @@ export const saveScriptSource = defineTool({
 export const searchInSources = defineTool({
   name: 'search_in_sources',
   description:
-    'Searches loaded external, inline, eval, and minified scripts in the selected debugger context for text or regex without executing or pausing the page. Read-only. Returns 1-based line numbers, centered line previews, and context-scoped scriptIds.',
+    'Searches loaded external, inline, eval, and minified scripts in the selected debugger context for text or regex without executing or pausing the page. Read-only. Reports one entry per matching line with 1-based lineNumber, 0-based columnNumber and character offset of the first match on that line, centered previews, script search coverage, and context-scoped scriptIds.',
   annotations: {
     title: 'Search in Sources',
     category: ToolCategory.REVERSE_ENGINEERING,
@@ -571,6 +627,8 @@ export const searchInSources = defineTool({
   outputSchema: createToolOutputSchema({
     query: zod.string().optional(),
     totalMatches: zod.number().int().optional(),
+    searchedScripts: zod.number().int().optional(),
+    failedScripts: zod.number().int().optional(),
     skippedMinified: zod.number().int().optional(),
     matches: zod
       .array(
@@ -579,6 +637,8 @@ export const searchInSources = defineTool({
           url: zod.string().nullable(),
           kind: zod.enum(['external', 'inline_or_eval']),
           lineNumber: zod.number().int(),
+          columnNumber: zod.number().int().optional(),
+          offset: zod.number().int().optional(),
           lineContent: zod.string(),
         }),
       )
@@ -647,10 +707,10 @@ export const searchInSources = defineTool({
       urlFilter,
     } = request.params;
 
-    let compiledRegex: RegExp | undefined;
+    let lineMatcher: RegExp;
     if (isRegex) {
       try {
-        compiledRegex = new RegExp(query, caseSensitive ? '' : 'i');
+        lineMatcher = new RegExp(query, caseSensitive ? '' : 'i');
       } catch (error) {
         throw new ToolError(
           'INVALID_ARGUMENT',
@@ -658,6 +718,8 @@ export const searchInSources = defineTool({
           {cause: error},
         );
       }
+    } else {
+      lineMatcher = new RegExp(escapeRegExp(query), caseSensitive ? '' : 'i');
     }
 
     try {
@@ -666,10 +728,36 @@ export const searchInSources = defineTool({
         isRegex,
         urlFilter,
       });
+      const searchedScripts = result.searchedScripts ?? 0;
+      const failedScripts = result.failedScripts ?? 0;
+
+      if (searchedScripts === 0 && failedScripts > 0) {
+        throw new ToolError(
+          'CDP_ERROR',
+          `Source search failed across all ${failedScripts} candidate script(s).`,
+          {retryable: true},
+        );
+      }
 
       if (result.matches.length === 0) {
-        response.appendResponseLine(`No matches found for "${query}".`);
-        response.setStructuredContent({query, totalMatches: 0, matches: []});
+        response.appendResponseLine(
+          `No matches found for "${query}" across ${searchedScripts} searched script(s).`,
+        );
+        if (failedScripts > 0) {
+          response.appendResponseLine(
+            `Coverage gap: ${failedScripts} script(s) could not be searched.`,
+          );
+        }
+        response.setSummary?.(
+          `0 matching lines for "${query}" (${searchedScripts} searched${failedScripts > 0 ? `, ${failedScripts} failed` : ''})`,
+        );
+        response.setStructuredContent({
+          query,
+          totalMatches: 0,
+          searchedScripts,
+          failedScripts,
+          matches: [],
+        });
         return;
       }
 
@@ -699,15 +787,27 @@ export const searchInSources = defineTool({
       }
 
       if (filteredMatches.length === 0) {
-        response.appendResponseLine(`No matches found for "${query}".`);
+        response.appendResponseLine(
+          `No matches found for "${query}" across ${searchedScripts} searched script(s).`,
+        );
+        if (failedScripts > 0) {
+          response.appendResponseLine(
+            `Coverage gap: ${failedScripts} script(s) could not be searched.`,
+          );
+        }
         if (skippedMinified > 0) {
           response.appendResponseLine(
             `(${skippedMinified} matches in minified files were skipped. Set excludeMinified=false to include them.)`,
           );
         }
+        response.setSummary?.(
+          `0 matching lines for "${query}" (${searchedScripts} searched${failedScripts > 0 ? `, ${failedScripts} failed` : ''}${skippedMinified > 0 ? `, ${skippedMinified} minified skipped` : ''})`,
+        );
         response.setStructuredContent({
           query,
           totalMatches: 0,
+          searchedScripts,
+          failedScripts,
           skippedMinified,
           matches: [],
         });
@@ -716,17 +816,44 @@ export const searchInSources = defineTool({
 
       const displayMatches = filteredMatches.slice(0, maxResults);
       const totalMatches = filteredMatches.length;
+      const sourceCache = new Map<string, ScriptLineIndex | null>();
+      const getSourceIndex = async (
+        scriptId: string,
+      ): Promise<ScriptLineIndex | null> => {
+        if (sourceCache.has(scriptId)) {
+          return sourceCache.get(scriptId) ?? null;
+        }
+        try {
+          const fetched = await debugger_.getScriptSource(scriptId);
+          const index = fetched?.scriptSource
+            ? buildScriptLineIndex(fetched.scriptSource)
+            : null;
+          sourceCache.set(scriptId, index);
+          return index;
+        } catch {
+          sourceCache.set(scriptId, null);
+          return null;
+        }
+      };
+
       const structuredMatches: Array<{
         scriptId: string;
         url: string | null;
         kind: 'external' | 'inline_or_eval';
         lineNumber: number;
+        columnNumber?: number;
+        offset?: number;
         lineContent: string;
       }> = [];
 
       response.appendResponseLine(
-        `Found ${totalMatches} match(es) for "${query}"${totalMatches > maxResults ? ` (showing first ${maxResults})` : ''}:`,
+        `Found ${totalMatches} matching line(s) for "${query}" across ${searchedScripts} script(s)${totalMatches > maxResults ? ` (showing first ${maxResults})` : ''}:`,
       );
+      if (failedScripts > 0) {
+        response.appendResponseLine(
+          `Coverage gap: ${failedScripts} script(s) could not be searched.`,
+        );
+      }
       if (skippedMinified > 0) {
         response.appendResponseLine(
           `(${skippedMinified} matches in minified files skipped)`,
@@ -739,44 +866,55 @@ export const searchInSources = defineTool({
         const scriptId = match.scriptId;
         const url = match.url || '(inline)';
 
-        // Truncate line content, centering around the match if possible
-        let preview = match.lineContent.trim();
+        // Compute exact 0-based columnNumber and full-script character offset
+        // from the raw (un-trimmed) source so coordinates pass directly to
+        // get_script_source(offset=...) and set_breakpoint(lineNumber, columnNumber).
+        const sourceIndex = await getSourceIndex(scriptId);
+        const hasRawLine =
+          sourceIndex !== null &&
+          match.lineNumber >= 0 &&
+          match.lineNumber < sourceIndex.lineStarts.length;
+        const rawLine = hasRawLine
+          ? getRawLineAt(sourceIndex, match.lineNumber)
+          : match.lineContent;
+        const rawHit = findFirstMatchInLine(rawLine, lineMatcher);
+        const columnNumber = rawHit?.index;
+        const offset =
+          hasRawLine && columnNumber !== undefined
+            ? sourceIndex.lineStarts[match.lineNumber] + columnNumber
+            : undefined;
+
+        // Build bounded preview, centering around the first match on the line.
         const effectiveMaxLen = maxLineLength;
-        if (preview.length > effectiveMaxLen) {
-          // Try to find the query position to center the preview
-          let matchPos = -1;
-          if (compiledRegex) {
-            const regexMatch = compiledRegex.exec(preview);
-            matchPos = regexMatch ? regexMatch.index : -1;
-          } else {
-            const lowerContent = caseSensitive
-              ? preview
-              : preview.toLowerCase();
-            const lowerQuery = caseSensitive ? query : query.toLowerCase();
-            matchPos = lowerContent.indexOf(lowerQuery);
+        let preview: string;
+        if (rawLine.length <= effectiveMaxLen) {
+          preview = rawLine.trim();
+        } else if (columnNumber !== undefined) {
+          const halfLen = Math.floor(effectiveMaxLen / 2);
+          let start = Math.max(0, columnNumber - halfLen);
+          let end = start + effectiveMaxLen;
+          if (end > rawLine.length) {
+            end = rawLine.length;
+            start = Math.max(0, end - effectiveMaxLen);
           }
-
-          if (matchPos >= 0) {
-            // Center around match position
-            const halfLen = Math.floor(effectiveMaxLen / 2);
-            let start = Math.max(0, matchPos - halfLen);
-            let end = start + effectiveMaxLen;
-
-            if (end > preview.length) {
-              end = preview.length;
-              start = Math.max(0, end - effectiveMaxLen);
-            }
-
-            const prefix = start > 0 ? '...' : '';
-            const suffix = end < preview.length ? '...' : '';
-            preview = prefix + preview.substring(start, end) + suffix;
-          } else {
-            // Fallback: truncate from start
-            preview = preview.substring(0, effectiveMaxLen) + '...';
-          }
+          const prefix = start > 0 ? '...' : '';
+          const suffix = end < rawLine.length ? '...' : '';
+          preview = prefix + rawLine.substring(start, end) + suffix;
+        } else {
+          const trimmed = rawLine.trim();
+          preview =
+            trimmed.length > effectiveMaxLen
+              ? trimmed.substring(0, effectiveMaxLen) + '...'
+              : trimmed;
         }
 
-        response.appendResponseLine(`[${scriptId}] ${url}:${lineNum}`);
+        const coordSuffix =
+          columnNumber !== undefined
+            ? `:${columnNumber}${offset !== undefined ? ` (offset ${offset})` : ''}`
+            : '';
+        response.appendResponseLine(
+          `[${scriptId}] ${url}:${lineNum}${coordSuffix}`,
+        );
         response.appendResponseLine(`  ${preview}`);
         response.appendResponseLine('');
         structuredMatches.push({
@@ -784,13 +922,20 @@ export const searchInSources = defineTool({
           url: match.url || null,
           kind: match.url ? 'external' : 'inline_or_eval',
           lineNumber: lineNum,
+          ...(columnNumber !== undefined ? {columnNumber} : {}),
+          ...(offset !== undefined ? {offset} : {}),
           lineContent: preview,
         });
       }
 
+      response.setSummary?.(
+        `${totalMatches} matching line(s) for "${query}" (${searchedScripts} searched${failedScripts > 0 ? `, ${failedScripts} failed` : ''})`,
+      );
       response.setStructuredContent({
         query,
         totalMatches,
+        searchedScripts,
+        failedScripts,
         skippedMinified,
         matches: structuredMatches,
       });

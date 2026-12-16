@@ -17,6 +17,7 @@ export interface RenderedNetworkOutput<
   Data extends Record<string, unknown> = Record<string, unknown>,
 > {
   lines: string[];
+  summary: string;
   data: Data;
 }
 
@@ -101,6 +102,7 @@ export function renderNetworkRequestDetail(detail: NetworkRequestDetailResult) {
 
   return {
     lines,
+    summary: `${detail.method} ${detail.url} ${detail.status}`,
     data: {
       request: {
         reqid: detail.reqid,
@@ -109,6 +111,28 @@ export function renderNetworkRequestDetail(detail: NetworkRequestDetailResult) {
         resourceType: detail.resourceType,
         status: detail.status,
         pending: detail.pending,
+        ...(detail.pending ? {debuggerPaused: detail.debuggerPaused} : {}),
+        timing: detail.timingLines,
+        requestHeaders: detail.requestHeaderLines,
+        ...(detail.requestBody !== undefined
+          ? {requestBody: detail.requestBody}
+          : {}),
+        ...(detail.responseHeaderLines.length
+          ? {responseHeaders: detail.responseHeaderLines}
+          : {}),
+        ...(detail.setCookieLines.length
+          ? {setCookie: detail.setCookieLines}
+          : {}),
+        ...(detail.responseBody !== undefined
+          ? {responseBody: detail.responseBody}
+          : {}),
+        ...(detail.failureText !== undefined
+          ? {failureText: detail.failureText}
+          : {}),
+        ...(detail.exportHints.length ? {exportHints: detail.exportHints} : {}),
+        ...(detail.redirectChainLines.length
+          ? {redirectChain: detail.redirectChainLines}
+          : {}),
       },
     },
   };
@@ -129,8 +153,19 @@ export function renderNetworkRequestList(result: NetworkRequestListResult) {
     lines.push('No requests found.');
   }
 
+  const total = result.pagination.totalItems;
+  const reqWord = total === 1 ? 'request' : 'requests';
+  const summaryParts = [`${total} ${reqWord}`];
+  if (result.pendingCount > 0) {
+    summaryParts.push(`${result.pendingCount} pending`);
+  }
+  if (result.failedCount > 0) {
+    summaryParts.push(`${result.failedCount} failed`);
+  }
+
   return {
     lines,
+    summary: summaryParts.join(', '),
     data: {
       requests: result.items.map(item => ({
         reqid: item.reqid,
@@ -174,6 +209,7 @@ export function renderSetCookieFlow(result: SetCookieFlowResult) {
 
   return {
     lines,
+    summary: `${result.totalMatches} Set-Cookie ${result.totalMatches === 1 ? 'update' : 'updates'} for ${result.cookieName}`,
     data: {
       cookieFlow: result.items.map(item => ({
         reqid: item.reqid,

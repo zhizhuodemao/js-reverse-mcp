@@ -14,6 +14,7 @@ import {registerWebSocketFrameSignature} from './domains/websocket/analyzeTraffi
 import {logger} from './logger.js';
 import type {RequestInitiator} from './PageCollector.js';
 import type {BrowserContext, Page} from './third_party/index.js';
+import {ToolError} from './ToolError.js';
 import {createPositiveIdGenerator} from './utils/idGenerator.js';
 
 /**
@@ -77,6 +78,13 @@ interface WebSocketCollectorLimits {
 
 const stableIdSymbol = Symbol('wsStableIdSymbol');
 
+/**
+ * Process-wide monotonic ID generator for WebSocket connections (wsids).
+ * Shared across all pages, navigations, page closes, and collector rebuilds so
+ * a wsid from one page can never silently resolve to a connection on another.
+ */
+const nextWebSocketId = createPositiveIdGenerator();
+
 type WebSocketDataWithId = WebSocketData & {
   [stableIdSymbol]?: number;
 };
@@ -99,11 +107,6 @@ export class WebSocketCollector {
    * Quick lookup: Page -> requestId -> WebSocketData
    */
   #connectionMap = new WeakMap<Page, Map<string, WebSocketDataWithId>>();
-
-  /**
-   * ID generator per page for stable IDs.
-   */
-  #idGenerators = new WeakMap<Page, () => number>();
 
   /**
    * CDP cleanup per page.
@@ -234,9 +237,6 @@ export class WebSocketCollector {
   }
 
   async #initializePage(page: Page): Promise<void> {
-    const idGenerator = createPositiveIdGenerator();
-    this.#idGenerators.set(page, idGenerator);
-
     const storedLists: WebSocketDataWithId[][] = [[]];
     this.#storage.set(page, storedLists);
     this.#connectionMap.set(page, new Map());
@@ -256,8 +256,7 @@ export class WebSocketCollector {
   async #setupCdpListeners(page: Page): Promise<void> {
     const client = await this.#sessionProvider.getSession(page);
     const connectionMap = this.#connectionMap.get(page);
-    const idGenerator = this.#idGenerators.get(page);
-    if (!connectionMap || !idGenerator || !this.#storage.has(page)) {
+    if (!connectionMap || !this.#storage.has(page)) {
       return;
     }
 
@@ -290,7 +289,7 @@ export class WebSocketCollector {
         groupIds: new Map<string, string>(),
       };
       this.#frameStates.set(wsData, {nextIndex: 0});
-      wsData[stableIdSymbol] = idGenerator();
+      wsData[stableIdSymbol] = nextWebSocketId();
 
       connectionMap.set(event.requestId, wsData);
 
@@ -505,7 +504,6 @@ export class WebSocketCollector {
     this.#cdpCleanup.delete(page);
     this.#storage.delete(page);
     this.#connectionMap.delete(page);
-    this.#idGenerators.delete(page);
     this.#pageFrameBudgets.delete(page);
   }
 
@@ -544,7 +542,10 @@ export class WebSocketCollector {
   getById(page: Page, stableId: number): WebSocketData {
     const navigations = this.#storage.get(page);
     if (!navigations) {
-      throw new Error('No WebSocket connections found for selected page');
+      throw new ToolError(
+        'NOT_FOUND',
+        'No WebSocket connections found for selected page',
+      );
     }
 
     for (const navigation of navigations) {
@@ -554,7 +555,10 @@ export class WebSocketCollector {
       }
     }
 
-    throw new Error('WebSocket connection not found for selected page');
+    throw new ToolError(
+      'NOT_FOUND',
+      'WebSocket connection not found for selected page',
+    );
   }
 
   /**
