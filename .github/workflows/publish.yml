@@ -71,7 +71,7 @@ jobs:
 
       - name: Publish the tested tarball with npm trusted publishing
         if: steps.registry.outputs.publish == 'true'
-        run: npm publish "package/js-reverse-mcp-$VERSION.tgz" --tag "$CHANNEL"
+        run: npm publish "./package/js-reverse-mcp-$VERSION.tgz" --tag "$CHANNEL"
 
       - name: Create GitHub Release
         env:
