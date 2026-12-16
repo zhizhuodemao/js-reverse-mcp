@@ -1,15 +1,17 @@
 <!-- AUTO GENERATED DO NOT EDIT - run 'npm run docs' to update-->
 
-# Chrome DevTools MCP Tool Reference
+# JS Reverse MCP Tool Reference
 
 **Total: 39 tools.**
 
-Every tool declares an MCP output schema. Successful calls and errors raised by
-tool handlers or runtime operations return `structuredContent` with a stable
-envelope: `ok`, `tool`, `summary`, optional machine-readable `data`, and an
-`error` object (`code`, `message`, `retryable`) on failure. Protocol-level
-input validation errors use the standard MCP/JSON-RPC error response. Text
-content is kept for human-readable compatibility.
+This reference is generated from the local server's `tools/list` response and CLI definitions.
+See the [runtime guide](design.en.md) or [中文设计文档](design.md) for target lifetimes, capture windows and side effects.
+
+- On success, `structuredContent` contains `ok: true`, `tool`, `summary` and `data`. Each entry below lists the top-level fields of `data`. A trailing `?` marks a field the schema allows the server to omit. It is not part of the field name.
+- On a handler or runtime error, `isError` is true and `structuredContent` contains `ok: false`, `tool`, `summary` and `error` with `code`, `message` and `retryable`. MCP input validation can fail earlier with a JSON-RPC error.
+- `readOnlyHint` is the server's MCP annotation. A read can still start collection or attach the debugger.
+
+## Tool index
 
 - **[Navigation automation](#navigation-automation)** (7 tools)
   - [`click_element`](#click_element)
@@ -62,11 +64,15 @@ content is kept for human-readable compatibility.
 
 **Description:** Dispatches one real CDP mouse click on a single visible element in the selected frame. Fails with CONFLICT if selector matches multiple elements and index is omitted, or PRECONDITION_FAILED if the matched element is not visible.
 
+**Result fields** · `readOnlyHint=false`
+
+`action`, `selector`, `index`, `matchedCount`, `element`
+
 **Parameters:**
 
 - **button** (enum: "left", "middle", "right") _(optional)_: Mouse button (default: "left").
 - **index** (integer) _(optional)_: Zero-based match index. Required when selector matches more than one element.
-- **modifiers** (array) _(optional)_: Optional keyboard modifiers held during the click.
+- **modifiers** (array of "Alt", "Control", "ControlOrMeta", "Meta", "Shift") _(optional)_: Optional keyboard modifiers held during the click.
 - **selector** (string) **(required)**: CSS selector evaluated in the selected frame.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 
@@ -75,6 +81,10 @@ content is kept for human-readable compatibility.
 ### `fill_element`
 
 **Description:** Focuses one visible editable element in the selected frame and inputs text via real CDP events (isTrusted=true). Replaces existing value by default (clear=true); clear=false appends keystrokes without clearing and requires a non-empty value. A focus change or value mismatch can return CONFLICT after partial input. Fails with CONFLICT on multiple matches unless index is set, or PRECONDITION_FAILED if not visible or not editable.
+
+**Result fields** · `readOnlyHint=false`
+
+`action`, `selector`, `index`, `matchedCount`, `charLength`, `cleared`, `element`
 
 **Parameters:**
 
@@ -90,6 +100,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Lists open browser pages with snapshot indices and selection state. Read-only; indices may shift when pages open or close.
 
+**Result fields** · `readOnlyHint=true`
+
+`pages`, `pagination`, `selectedFrame`?, `frameSelectionInvalidated`?
+
 **Parameters:**
 
 - **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
@@ -100,6 +114,10 @@ content is kept for human-readable compatibility.
 ### `navigate_page`
 
 **Description:** Navigates, reloads, or moves history in the selected page. Waits for DOMContentLoaded only and returns early if execution pauses at a breakpoint. Does not clear cookies, storage, or cache. A new document invalidates previous scriptIds. URL and XHR breakpoints are restored when possible.
+
+**Result fields** · `readOnlyHint=false`
+
+`pages`, `pagination`, `selectedFrame`?, `frameSelectionInvalidated`?, `navigationStatus`, `paused`
 
 **Parameters:**
 
@@ -114,6 +132,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Opens a URL in a new browser page (reusing an existing about:blank tab if present) and selects it. Waits for DOMContentLoaded only; preserves cookies, storage, and cache.
 
+**Result fields** · `readOnlyHint=false`
+
+`pages`, `pagination`, `selectedFrame`?, `frameSelectionInvalidated`?
+
 **Parameters:**
 
 - **referer** (string) _(optional)_: Optional Referer header value sent with the navigation request. Omit to send no spoofed Referer.
@@ -125,6 +147,10 @@ content is kept for human-readable compatibility.
 ### `press_key`
 
 **Description:** Dispatches one real CDP keyboard press (isTrusted=true), such as Enter, Escape, Tab, or Control+A. When selector is provided, verifies and focuses that single visible element in the selected frame first; when omitted, dispatches to the currently focused element on the selected page. index is invalid without selector.
+
+**Result fields** · `readOnlyHint=false`
+
+`action`, `key`, `selector`?, `index`?, `matchedCount`?, `element`?
 
 **Parameters:**
 
@@ -139,6 +165,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Selects an open browser page by snapshot index from [`list_pages`](#list_pages) as the active target for subsequent tools. Does not navigate or open tabs.
 
+**Result fields** · `readOnlyHint=false`
+
+`pages`, `pagination`, `selectedFrame`?, `frameSelectionInvalidated`?
+
 **Parameters:**
 
 - **pageIdx** (integer) **(required)**: Zero-based page index from [`list_pages`](#list_pages). Indices may shift when pages open or close.
@@ -151,6 +181,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Irreversibly clears cookies (including HttpOnly/Secure) affecting the selected page HTTP(S) frames, origin storage for those frame origins, and each frame sessionStorage. Requires an http(s) page and non-paused execution. Does not reload the page; preserves the global browser HTTP cache unless clearBrowserCache=true.
 
+**Result fields** · `readOnlyHint=false`
+
+`origin`, `url`, `cookieScopesCleared`, `cookieScopesFailed`, `browserCacheCleared`, `storageOriginsCleared`, `storageOriginsFailed`, `sessionStorageFramesCleared`, `sessionStorageFramesFailed`, `warnings`
+
 **Parameters:**
 
 - **clearBrowserCache** (boolean) _(optional)_: Also clear the global browser-wide HTTP cache across all origins and pages (default: false).
@@ -160,6 +194,10 @@ content is kept for human-readable compatibility.
 ### `emulate_device`
 
 **Description:** Applies browser-level CDP device/mobile emulation (viewport metrics, DPR, touch, HTTP User-Agent, optional locale/timezone) to the selected page without JS injection or Debugger activation, or clears all overrides with reset=true. reset=true is mutually exclusive with all override parameters. Takes effect for subsequent requests/reloads.
+
+**Result fields** · `readOnlyHint=false`
+
+`active`, `preset`?, `width`?, `height`?, `deviceScaleFactor`?, `mobile`?, `hasTouch`?, `userAgent`?, `locale`?, `timezoneId`?
 
 **Parameters:**
 
@@ -180,6 +218,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Lists effective browser cookies matching the selected page and its HTTP(S) frames, including HttpOnly, Secure, SameSite, expiry, and partitioned cookies not visible via document.cookie. Read-only. Requires an http(s) selected page.
 
+**Result fields** · `readOnlyHint=true`
+
+`url`, `cookies`, `pagination`
+
 **Parameters:**
 
 - **domain** (string) _(optional)_: Optional case-insensitive substring matched against cookie domain.
@@ -195,6 +237,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Irreversibly discards the in-memory HTTP(S) request queue, cached response bodies, and initiator maps for the selected page. Does not alter cookies, HTTP cache, site storage, or WebSocket capture. Previously issued reqids are never reused.
 
+**Result fields** · `readOnlyHint=false`
+
+`requestCount`, `reclaimedBytes`
+
 **Parameters:** None
 
 ---
@@ -202,6 +248,10 @@ content is kept for human-readable compatibility.
 ### `get_network_request`
 
 **Description:** Returns bounded inline details (timing, headers, Set-Cookie previews, request/response body previews, redirect chain, failure status) for one retained HTTP(S) request by reqid. Read-only. Inline headers and bodies are truncated at 4096 bytes and sensitive headers may be redacted; pending requests omit response data.
+
+**Result fields** · `readOnlyHint=true`
+
+`request`
 
 **Parameters:**
 
@@ -212,6 +262,10 @@ content is kept for human-readable compatibility.
 ### `get_websocket_messages`
 
 **Description:** Reads retained bidirectional frames or payload-pattern groups for one WebSocket connection by wsid. Read-only. Capture is lazy and non-retroactive; retained frames are evicted under count/byte budgets and keep monotonic stable frame indices. Inline payloads are bounded to 10,000 characters.
+
+**Result fields** · `readOnlyHint=true`
+
+`frames`?, `frame`?, `groups`?, `frameIndices`?, `wsid`, `url`?, `version`?, `groupId`?, `totalFrames`?, `sentCount`?, `receivedCount`?, `pagination`?
 
 **Parameters:**
 
@@ -230,13 +284,17 @@ content is kept for human-readable compatibility.
 
 **Description:** Lists and filters captured HTTP(S) requests for the selected page, or traces oldest-first response Set-Cookie updates for an exact cookieName. Read-only. Capture starts on attachment and is not retroactive; retained requests survive navigation in a 5000-request FIFO queue. Filters combine with AND; multiple values within methods or resourceTypes combine with OR. cookieName inspects response Set-Cookie headers only (including HttpOnly/Secure/SameSite) and never outbound Cookie headers. Represents HTTP upgrade requests only, not WebSocket frames.
 
+**Result fields** · `readOnlyHint=true`
+
+`requests`?, `cookieFlow`?, `pagination`
+
 **Parameters:**
 
 - **cookieName** (string) _(optional)_: Exact cookie name matched against response Set-Cookie headers (oldest-first). Does not match outbound Cookie request headers.
-- **methods** (array) _(optional)_: Uppercase HTTP methods to match (OR-ed). Distinct from resourceTypes.
+- **methods** (array of "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS") _(optional)_: Uppercase HTTP methods to match (OR-ed). Distinct from resourceTypes.
 - **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
 - **pageSize** (integer) _(optional)_: Maximum items per page. Defaults to 20.
-- **resourceTypes** (array) _(optional)_: Resource categories to match (OR-ed). Distinct from methods.
+- **resourceTypes** (array of "document", "stylesheet", "image", "media", "font", "script", "texttrack", "xhr", "fetch", "prefetch", "eventsource", "websocket", "manifest", "signedexchange", "ping", "cspviolationreport", "preflight", "other") _(optional)_: Resource categories to match (OR-ed). Distinct from methods.
 - **urlFilter** (string) _(optional)_: Case-insensitive substring matched against request URLs.
 
 ---
@@ -244,6 +302,10 @@ content is kept for human-readable compatibility.
 ### `list_websocket_connections`
 
 **Description:** Lists captured WebSocket connections for the selected page with stable wsids, status, and frame counts. Read-only. WebSocket capture starts lazily on first WebSocket tool use and is not retroactive.
+
+**Result fields** · `readOnlyHint=true`
+
+`connections`, `pagination`, `captureJustStarted`?, `totalUnfiltered`?
 
 **Parameters:**
 
@@ -258,6 +320,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Exports exact, unredacted, non-truncated data for one retained HTTP(S) request to a local file. Subject to --allowedRoots when configured. Fails with PRECONDITION_FAILED if response-side data is requested while the request is still pending.
 
+**Result fields** · `readOnlyHint=false`
+
+`reqid`, `export`
+
 **Parameters:**
 
 - **confirmOverwrite** (boolean) _(optional)_: Must be true to overwrite an existing filePath. New files do not require confirmation.
@@ -271,6 +337,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Replaces the CDP Network.setBlockedURLs wildcard pattern list on the selected page (e.g. ["*anti-debug*", "*analytics*"]). Pass an empty array [] to clear all blocked URLs. Affects future requests on the selected page only.
 
+**Result fields** · `readOnlyHint=false`
+
+`urls`, `count`
+
 **Parameters:**
 
 - **urls** (array) **(required)**: Complete list of CDP URL wildcard patterns to block on the selected page. Replaces any prior list; pass [] to unblock all.
@@ -282,6 +352,10 @@ content is kept for human-readable compatibility.
 ### `evaluate_script`
 
 **Description:** Evaluates a JavaScript function in the selected frame (isolated world by default, or page main world with mainWorld=true) without forcing Debugger activation, or in a paused call frame by frameIndex while execution is paused. Inline JSON results truncate at 8192 characters and binary ArrayBuffer/typed-array results require outputFile; localFilePath passes one host file (<=10 MiB running, <=512 KiB paused) as {localFile: {path, name, size, base64, text?}}. File I/O enforces --allowedRoots.
+
+**Result fields** · `readOnlyHint=false`
+
+`resultType`?, `value`?, `filename`?, `byteLength`?, `charLength`?, `truncated`?
 
 **Parameters:**
 
@@ -298,6 +372,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Lists frames (main frame and iframes) in the currently selected page with snapshot indices, URLs, names, nesting depth, and selection state. Read-only; indices may shift on navigation or frame attachment/detachment.
 
+**Result fields** · `readOnlyHint=true`
+
+`frames`, `pagination`, `frameSelectionInvalidated`?
+
 **Parameters:**
 
 - **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
@@ -309,6 +387,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Selects a frame within the currently selected page by snapshot index from [`list_frames`](#list_frames) as the target for subsequent frame-aware tools; index 0 restores the main frame. Does not switch browser pages or force Debugger activation.
 
+**Result fields** · `readOnlyHint=false`
+
+`selectedFrame`
+
 **Parameters:**
 
 - **frameIdx** (integer) **(required)**: Zero-based frame index from [`list_frames`](#list_frames); 0 selects the main frame.
@@ -318,6 +400,10 @@ content is kept for human-readable compatibility.
 ### `take_screenshot`
 
 **Description:** Captures a PNG or JPEG screenshot of the selected page viewport (or full scrollable document with fullPage=true). Attaches images under 2 MB inline; larger captures without filePath are written to a temporary file. Writing to filePath enforces --allowedRoots and requires confirmOverwrite=true for existing files.
+
+**Result fields** · `readOnlyHint=false`
+
+`format`, `fullPage`, `byteLength`, `filename`?, `attached`?
 
 **Parameters:**
 
@@ -335,6 +421,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Registers a JavaScript snippet via CDP Page.addScriptToEvaluateOnNewDocument to run in the main world before any document scripts on future navigations or reloads of the selected page. Not retroactive to the currently loaded document and scoped to the selected page only.
 
+**Result fields** · `readOnlyHint=false`
+
+`id`, `name`, `charLength`, `activeCount`
+
 **Parameters:**
 
 - **name** (string) _(optional)_: Optional label shown in [`list_init_scripts`](#list_init_scripts).
@@ -345,6 +435,10 @@ content is kept for human-readable compatibility.
 ### `break_on_dom`
 
 **Description:** Sets a CDP DOMDebugger mutation breakpoint on a single element matching selector in the current debugger document ("subtree-modified", "attribute-modified", or "node-removed"). Fails with CONFLICT on multiple matches unless index is explicit. Bound to the current DOM node and invalidated on navigation (restorable=false).
+
+**Result fields** · `readOnlyHint=false`
+
+`kind`, `breakpointId`, `selector`, `index`, `matchedCount`, `type`, `restorable`
 
 **Parameters:**
 
@@ -358,6 +452,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Sets a CDP DOMDebugger event listener breakpoint matching future DOM/Web API events (e.g. "click", "submit", "keydown", "message"). Not retroactive; restored across navigation when possible.
 
+**Result fields** · `readOnlyHint=false`
+
+`kind`, `eventName`, `targetName`, `restorable`
+
 **Parameters:**
 
 - **eventName** (string) **(required)**: Exact DOM/Web API event name (e.g. "click", "submit", "keydown", "input", "message").
@@ -369,6 +467,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Sets a CDP DOMDebugger XHR/Fetch breakpoint matching future requests whose URL contains the case-sensitive substring url (empty string matches all XHR/Fetch). Not retroactive; restored across navigation when possible.
 
+**Result fields** · `readOnlyHint=false`
+
+`kind`, `urlPattern`
+
 **Parameters:**
 
 - **url** (string) **(required)**: Case-sensitive URL substring matched against future XHR/Fetch requests (empty string matches all).
@@ -378,6 +480,10 @@ content is kept for human-readable compatibility.
 ### `get_paused_info`
 
 **Description:** Returns current debugger pause state: {paused: false} while running, or pause reason, hit breakpoints, call stack (1-based line, 0-based column), and bounded non-global scope variables (up to 20 per scope, 200-char value preview) while paused. Read-only; frameIndex and callFrameId expire on [`step`](#step) or resume.
+
+**Result fields** · `readOnlyHint=true`
+
+`paused`, `reason`, `hitBreakpoints`, `callFrames`, `scopes`?
 
 **Parameters:**
 
@@ -391,6 +497,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Returns the retained CDP initiator and async call stack (1-based line, 0-based column) for one captured HTTP request by reqid. Read-only and non-pausing. Initiator capture starts lazily and is not retroactive; navigations or earlier requests may have no script stack.
 
+**Result fields** · `readOnlyHint=true`
+
+`reqid`, `requestUrl`?, `initiator`
+
 **Parameters:**
 
 - **reqid** (integer) **(required)**: Stable numeric reqid returned by [`list_network_requests`](#list_network_requests) (not a raw CDP request ID).
@@ -400,6 +510,10 @@ content is kept for human-readable compatibility.
 ### `get_script_source`
 
 **Description:** Reads bounded source text for one loaded script by url OR scriptId (mutually exclusive) without executing or pausing the page. Inline line/full reads truncate above 4000 characters; offset/length reads an explicit character slice. WASM scripts return byte length metadata only.
+
+**Result fields** · `readOnlyHint=true`
+
+`scriptId`, `sourceType`, `byteLength`?, `startOffset`?, `endOffset`?, `startLine`?, `endLine`?, `totalLines`?, `totalChars`?, `lineOffset`?, `source`?, `truncated`?
 
 **Parameters:**
 
@@ -416,6 +530,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Lists active code, XHR/Fetch, event listener, and DOM breakpoints plus current pauseOnExceptions state managed by this MCP session (1-based line, 0-based column). Read-only. URL, XHR, event, and exception settings are restored across navigation when possible; scriptId-only and DOM breakpoints are not.
 
+**Result fields** · `readOnlyHint=true`
+
+`pauseOnExceptions`, `breakpoints`, `pagination`
+
 **Parameters:**
 
 - **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
@@ -427,6 +545,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Lists MCP-registered pre-load init scripts currently active on the selected page. Read-only.
 
+**Result fields** · `readOnlyHint=true`
+
+`scripts`, `pagination`
+
 **Parameters:**
 
 - **pageIdx** (integer) _(optional)_: Page number (0-based). Defaults to 0.
@@ -437,6 +559,10 @@ content is kept for human-readable compatibility.
 ### `list_scripts`
 
 **Description:** Lists JavaScript scripts currently loaded in the selected debugger context (external, inline, and eval). Read-only. Returned scriptIds expire on navigation or debugger target change.
+
+**Result fields** · `readOnlyHint=true`
+
+`scripts`?, `pagination`?
 
 **Parameters:**
 
@@ -450,6 +576,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Explicitly requests a pause (while running) or resumes execution (while paused); fails with CONFLICT if already in the target state. Resuming invalidates current callFrameIds and frame indices.
 
+**Result fields** · `readOnlyHint=false`
+
+`action`, `state`
+
 **Parameters:**
 
 - **action** (enum: "pause", "resume") **(required)**: "pause" while running, or "resume" while paused.
@@ -459,6 +589,10 @@ content is kept for human-readable compatibility.
 ### `remove_breakpoint`
 
 **Description:** Removes one code breakpoint (action="remove_code" + breakpointId), one XHR breakpoint (action="remove_xhr" + url), one event listener breakpoint (action="remove_event" + eventName [+ targetName]), one DOM breakpoint (action="remove_dom" + breakpointId), or all MCP-managed breakpoints and exception pause state (action="remove_all"). Does not resume paused execution.
+
+**Result fields** · `readOnlyHint=false`
+
+`action`, `removed`
 
 **Parameters:**
 
@@ -474,6 +608,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Removes one MCP-registered init script by id or all init scripts on the selected page. Does not undo effects already executed in the current document.
 
+**Result fields** · `readOnlyHint=false`
+
+`removedIds`, `remainingCount`
+
 **Parameters:**
 
 - **all** (boolean) _(optional)_: Set true to remove all init scripts registered on the selected page. Mutually exclusive with id.
@@ -484,6 +622,10 @@ content is kept for human-readable compatibility.
 ### `save_script_source`
 
 **Description:** Writes one complete JavaScript or WebAssembly script to a local file by url OR scriptId (mutually exclusive). Subject to --allowedRoots and requires confirmOverwrite=true for existing files. With format=true and a JS/TS file extension, Prettier reformats output (formatted line numbers will differ from live debugger locations).
+
+**Result fields** · `readOnlyHint=false`
+
+`scriptId`?, `filename`, `sourceType`?, `byteLength`?, `charLength`?, `formatted`?
 
 **Parameters:**
 
@@ -498,6 +640,10 @@ content is kept for human-readable compatibility.
 ### `search_in_sources`
 
 **Description:** Searches loaded external, inline, eval, and minified scripts in the selected debugger context for text or regex without executing or pausing the page. Read-only. Reports one entry per matching line with 1-based lineNumber, 0-based columnNumber and character offset of the first match on that line, centered previews, script search coverage, and context-scoped scriptIds.
+
+**Result fields** · `readOnlyHint=true`
+
+`query`?, `totalMatches`?, `searchedScripts`?, `failedScripts`?, `skippedMinified`?, `matches`?
 
 **Parameters:**
 
@@ -514,6 +660,10 @@ content is kept for human-readable compatibility.
 ### `set_breakpoint`
 
 **Description:** Sets a code breakpoint in the selected debugger context using exactly one locator mode: (1) url + lineNumber (+ columnNumber) for a restorable URL-backed breakpoint, (2) scriptId + lineNumber (+ columnNumber) for an inline/eval/VM script (does not survive navigation), or (3) text (+ optional urlFilter, occurrence) matched case-sensitively in loaded scripts. Lines are 1-based; columns are 0-based.
+
+**Result fields** · `readOnlyHint=false`
+
+`breakpointId`, `url`, `scriptId`, `lineNumber`, `columnNumber`, `condition`, `restorable`
 
 **Parameters:**
 
@@ -532,6 +682,10 @@ content is kept for human-readable compatibility.
 
 **Description:** Configures V8 Debugger.setPauseOnExceptions on the selected debugger context: "none" (disabled), "uncaught" (uncaught exceptions only), or "all" (both caught and uncaught). Restored across navigation when possible.
 
+**Result fields** · `readOnlyHint=false`
+
+`state`
+
 **Parameters:**
 
 - **state** (enum: "none", "uncaught", "all") **(required)**: Exception pause mode: "none", "uncaught", or "all" (includes caught exceptions).
@@ -541,6 +695,10 @@ content is kept for human-readable compatibility.
 ### `step`
 
 **Description:** Advances paused JavaScript execution by one debugger [`step`](#step) (over, into, or out) and returns the new top call frame (1-based line, 0-based column), argument preview, and 200-char source snippet. Fails with PRECONDITION_FAILED if not paused; invalidates prior callFrameIds.
+
+**Result fields** · `readOnlyHint=false`
+
+`direction`, `callFrame`, `totalFrames`, `args`?, `snippet`?
 
 **Parameters:**
 

@@ -19,7 +19,7 @@
 
 ## 2. 包装层边界措施
 
-1. **按能力懒激活 CDP**：导航（`new_page` / `navigate_page`）、页面/Frame 管理（`list_pages` / `select_page` / `list_frames` / `select_frame`）、Cookie 查看（`list_cookies`）及非调试态 `evaluate_script` 均**不触发 `Debugger.enable`**。CDP 域仅在工具显式声明 `capabilities` 时由 `src/executeTool.ts` 触发初始化。
+1. **调试器按需启用**。导航、页面和帧管理、`list_cookies` 与运行态 `evaluate_script` 不请求首次启用调试器。已有调试会话在更换文档或目标时可能重新附着。HTTP 监听、请求发起栈和 WebSocket 的启动时机见[运行时边界](design.md)。
 2. **默认零隐式 JS 注入**：MCP 自身不注入任何 stealth patch。`add_init_script` 仅在分析师显式调用时，按页通过 `Page.addScriptToEvaluateOnNewDocument` 注册用户自己的逆向 Hook，不用于隐蔽伪造浏览器属性。
 3. **显式 Referer**：`new_page` 与 `navigate_page` 不再隐式伪造 Referer；需要特定入站来源时由调用方显式传入 `referer`。
 4. **真实视口与有头模式**：禁用 Playwright 默认 1280×720 假视口（`viewport: null`），固定有头模式（`headless: false`），并附带 `--test-type` 抑制 Chrome 顶部 dev-flag 提示条（UX 标记，非 stealth）。

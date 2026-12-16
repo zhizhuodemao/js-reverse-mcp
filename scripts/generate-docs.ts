@@ -23,10 +23,6 @@ const CHECK_MODE = process.argv.includes('--check');
 
 // Extend the MCP Tool type to include our annotations
 interface ToolWithAnnotations extends Tool {
-  annotations?: {
-    title?: string;
-    category?: ToolCategory;
-  };
   _meta?: {
     'io.github.zhizhuodemao/category'?: ToolCategory;
   };
@@ -122,7 +118,8 @@ function writeOrCheck(filePath: string, content: string): void {
   console.log(`Updated ${filePath}`);
 }
 
-function updateReadmeToolCount(filePath: string, toolCount: number): void {
+function updateReadmeTools(filePath: string, tools: Tool[]): void {
+  const toolCount = tools.length;
   const current = fs.readFileSync(filePath, 'utf8');
   const pattern =
     filePath === README_PATH ? /## 工具列表（\d+ 个）/ : /## Tools \(\d+\)/;
@@ -134,7 +131,38 @@ function updateReadmeToolCount(filePath: string, toolCount: number): void {
   if (updated === current && !current.includes(replacement)) {
     throw new Error(`Could not find the tool count heading in ${filePath}`);
   }
+  // The bilingual descriptions are hand-written. A correct count alone can
+  // hide a renamed, missing or duplicated tool in a README table.
+  const section = updated.split(replacement)[1].split('\n## ')[0];
+  const names = Array.from(
+    section.matchAll(/^\|\s*`(\w+)`\s*\|/gm),
+    match => match[1],
+  );
+  const expected = new Set(tools.map(tool => tool.name));
+  const missing = [...expected].filter(name => !names.includes(name));
+  const unexpected = names.filter(
+    (name, i) => !expected.has(name) || names.indexOf(name) !== i,
+  );
+  if (missing.length || unexpected.length) {
+    throw new Error(
+      `${filePath} tool table differs from tools/list. Missing [${missing.join(', ')}]. Unknown or duplicate [${unexpected.join(', ')}].`,
+    );
+  }
   writeOrCheck(filePath, updated);
+}
+
+function resultFields(tool: Tool): string {
+  const schema = tool.outputSchema?.properties as
+    | {data?: {properties?: Record<string, unknown>; required?: string[]}}
+    | undefined;
+  const data = schema?.data;
+  if (!data?.properties) {
+    throw new Error(`Missing structured result fields for ${tool.name}`);
+  }
+  const required = new Set(data.required);
+  return Object.keys(data.properties)
+    .map(name => `\`${name}\`${required.has(name) ? '' : '?'}`)
+    .join(', ');
 }
 
 async function generateToolDocumentation(): Promise<void> {
@@ -169,16 +197,18 @@ async function generateToolDocumentation(): Promise<void> {
     // Generate markdown documentation
     let markdown = `<!-- AUTO GENERATED DO NOT EDIT - run 'npm run docs' to update-->
 
-# Chrome DevTools MCP Tool Reference
+# JS Reverse MCP Tool Reference
 
 **Total: ${tools.length} tools.**
 
-Every tool declares an MCP output schema. Successful calls and errors raised by
-tool handlers or runtime operations return \`structuredContent\` with a stable
-envelope: \`ok\`, \`tool\`, \`summary\`, optional machine-readable \`data\`, and an
-\`error\` object (\`code\`, \`message\`, \`retryable\`) on failure. Protocol-level
-input validation errors use the standard MCP/JSON-RPC error response. Text
-content is kept for human-readable compatibility.
+This reference is generated from the local server's \`tools/list\` response and CLI definitions.
+See the [runtime guide](design.en.md) or [中文设计文档](design.md) for target lifetimes, capture windows and side effects.
+
+- On success, \`structuredContent\` contains \`ok: true\`, \`tool\`, \`summary\` and \`data\`. Each entry below lists the top-level fields of \`data\`. A trailing \`?\` marks a field the schema allows the server to omit. It is not part of the field name.
+- On a handler or runtime error, \`isError\` is true and \`structuredContent\` contains \`ok: false\`, \`tool\`, \`summary\` and \`error\` with \`code\`, \`message\` and \`retryable\`. MCP input validation can fail earlier with a JSON-RPC error.
+- \`readOnlyHint\` is the server's MCP annotation. A read can still start collection or attach the debugger.
+
+## Tool index
 
 `;
 
@@ -246,6 +276,8 @@ content is kept for human-readable compatibility.
           markdown += `**Description:** ${escapedDescription}\n\n`;
         }
 
+        markdown += `**Result fields** · \`readOnlyHint=${tool.annotations?.readOnlyHint ?? 'unspecified'}\`\n\n${resultFields(tool)}\n\n`;
+
         // Handle input schema
         if (
           tool.inputSchema &&
@@ -267,7 +299,9 @@ content is kept for human-readable compatibility.
               : ' _(optional)_';
 
             let typeInfo = prop.type || 'unknown';
-            if (prop.enum) {
+            if (prop.type === 'array' && prop.items?.enum) {
+              typeInfo = `array of ${prop.items.enum.map((v: string) => JSON.stringify(v)).join(', ')}`;
+            } else if (prop.enum) {
               typeInfo = `enum: ${prop.enum.map((v: string) => `"${v}"`).join(', ')}`;
             }
 
@@ -304,8 +338,8 @@ content is kept for human-readable compatibility.
       `Generated documentation for ${toolsWithAnnotations.length} tools in ${OUTPUT_PATH}`,
     );
 
-    updateReadmeToolCount(README_PATH, toolsWithAnnotations.length);
-    updateReadmeToolCount(README_EN_PATH, toolsWithAnnotations.length);
+    updateReadmeTools(README_PATH, toolsWithAnnotations);
+    updateReadmeTools(README_EN_PATH, toolsWithAnnotations);
 
     await client.close();
   } catch (error) {

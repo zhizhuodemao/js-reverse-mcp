@@ -19,7 +19,7 @@ Surface visible to site JS
 
 ## 2. Wrapper-Level Safeguards
 
-1. **Capability-scoped lazy CDP**: Navigation (`new_page`, `navigate_page`), page/frame tools (`list_pages`, `select_page`, `list_frames`, `select_frame`), `list_cookies`, and running-page `evaluate_script` **never trigger `Debugger.enable`**. CDP domains initialize only when a tool explicitly declares `capabilities` in `src/executeTool.ts`.
+1. **Debugger activation on demand**. Navigation, page and frame management, `list_cookies` and running-page `evaluate_script` do not request initial debugger activation. An existing debugging session can reattach after a document or target change. The [runtime guide](design.en.md) covers HTTP, initiator and WebSocket capture timing.
 2. **Zero implicit JS stealth injection**: The server never injects stealth scripts on startup. `add_init_script` is strictly opt-in and per-page (via `Page.addScriptToEvaluateOnNewDocument`) for explicit reverse-engineering hooks, not stealth spoofing.
 3. **Explicit Referer**: `new_page` and `navigate_page` do not inject a hidden referer; pass `referer` explicitly when a specific referrer is needed.
 4. **Real OS viewport & headed-only**: Disables Playwright's fake 1280×720 viewport (`viewport: null`), enforces `headless: false`, and passes `--test-type` solely as a UX flag to suppress Chrome's unsupported-flag banner.

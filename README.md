@@ -39,18 +39,18 @@ IPWO 住宅代理支持灵活的代理配置，开发者可以根据不同任务
 
 定位：Claude Code / Codex 模型 API 配置支持。
 
-## 设计思路与目标（AI-Native）
+## 多轮调用时怎么读结果
 
-> **最高设计原则**：每一个工具、每一个参数、每一个返回字段，都必须能够解释它**帮 AI 作出了什么判断**、**避免了什么错误**，或**减少了哪一次不必要的调用**。
+后续调用从 `structuredContent.data` 取值。`summary` 和文本用于展示。`ok` 为 `false` 时查看 `error.code` 与 `error.retryable`。输入校验也可能直接返回 JSON-RPC 错误。
 
-本项目不是把 Chrome DevTools API 原样搬给模型，也不是泛用无头爬虫框架，而是面向 AI Agent 的一套**正交、强约束、诚实表达边界**的浏览器逆向原语：
+| 要判断什么               | 看哪些字段                                                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 当前操作还指向原目标吗？ | `pageIdx`、`frameIdx` 是快照索引。出现 `frameSelectionInvalidated: true` 后需要重新选择有效帧。`frameIndex` 在调试时指调用栈，在 WebSocket 工具中指消息帧。  |
+| 搜索覆盖了哪些脚本？     | 看 `searchedScripts` 和 `failedScripts`。`totalMatches` 统计命中行数。取命中项的 `scriptId` 和 `offset` 读原文，或用其 `lineNumber`、`columnNumber` 设断点。 |
+| 空列表能说明没有流量吗？ | HTTP 从挂接时开始记录，请求发起栈和 WebSocket 按需启动。`captureJustStarted` 表示本次调用才开始采集 WebSocket。                                              |
+| 求值失败后能直接重试吗？ | 超时或保存失败时，页面可能已被修改。未确认覆盖已有文件通常会在执行前拦截。指定 `outputFile` 却返回 `undefined` 时，脚本已执行，文件保持原状。                |
 
-- **只声明边界，不教 AI 怎么做**：工具层只提供原语与客观硬契约（作用域、非回溯、FIFO 淘汰、ID 失效、截断阈值、能力盲区），不在 schema 或输出里塞逆向 SOP 说教；策略归上层 Skill / Prompt。
-- **方法即约束，零静默忽略**：互斥或在当前状态下无效的参数一律显式报 `INVALID_ARGUMENT` / `PRECONDITION_FAILED`；移除由 AI 自签的 `confirm` 伪约束（宿主审批由 MCP `annotations` 声明），保留写文件防误覆写的 `confirmOverwrite` 真边界。
-- **正交拆分与单一真相源**：页面/Frame/网络/WebSocket/源码等静态快照按「列表 / 详情 / 落盘」拆分，保持所有高频读工具纯净 `readOnlyHint: true`；`text` 与 `structuredContent` 由同一份领域快照渲染，全部工具显式声明 `outputSchema`。
-- **完整逆向闭环**：涵盖 URL/inline/`scriptId` 坐标断点、文档加载前主世界预注入（`add_init_script`）、含 `HttpOnly` 的 Cookie 快照（`list_cookies`）与 `Set-Cookie` 溯源、非回溯网络/WebSocket 捕获与本地文件工作台。
-
-完整设计哲学、系统分层与运行时硬边界见 **[docs/design.md](docs/design.md)**，全量工具契约见 **[docs/tool-reference.md](docs/tool-reference.md)**。
+[设计与运行时边界](docs/design.md) 说明目标生命周期、限制和副作用。[自动生成的工具参考](docs/tool-reference.md) 列出各工具的参数和返回字段。
 
 ## 专用 Patchright fork
 
@@ -58,7 +58,7 @@ IPWO 住宅代理支持灵活的代理配置，开发者可以根据不同任务
 
 ## 系统要求
 
-- [Node.js](https://nodejs.org/) v20.19 或更新版本
+- [Node.js](https://nodejs.org/) `^20.19.0 || ^22.12.0 || >=23`，与 `package.json` 一致。本地开发建议使用 Node 22.x（至少 22.12.0）。
 - [Chrome](https://www.google.com/chrome/) 稳定版
 
 ## 快速开始（npx）
@@ -107,7 +107,7 @@ code --add-mcp '{"name":"js-reverse","command":"npx","args":["js-reverse-mcp"]}'
 ```bash
 git clone https://github.com/zhizhuodemao/js-reverse-mcp.git
 cd js-reverse-mcp
-npm install
+npm ci
 npm run build
 ```
 
@@ -124,6 +124,8 @@ npm run build
 }
 ```
 
+上面的 `node` 命令直接运行当前仓库的编译产物。修改源码后，执行 `npm run build` 并在客户端重启 MCP 服务。`npx js-reverse-mcp` 可能解析到另一份安装，核对版本时请同时确认启动命令和入口路径。
+
 ## 反检测机制（支撑能力）
 
 包装层本身**默认零 JS 注入**，反检测由两层正交承担（详见 [docs/anti-detection-work.md](docs/anti-detection-work.md) 与 [docs/cloak.md](docs/cloak.md)）：
@@ -137,7 +139,7 @@ npm run build
 
 另外几个导航级措施（两种模式都生效）：
 
-- **CDP 静默导航** —— 页面加载、frame 列表/切换和普通 `evaluate_script` 都不激活 `Debugger.enable`；请求收集默认走 Playwright 监听器，直到工具显式需要 CDP 才按需激活
+- **调试器生命周期** —— 导航、选择帧和普通求值不会首次启用调试器。调试器启用后，切换文档或调试目标可能触发重新附着。
 - **显式 Referer** —— `new_page` / `navigate_page` 不再隐式伪造 Referer，需要时可通过可选 `referer` 参数显式指定
 - **真实视口** —— 关掉 Playwright 默认的 1280×720 假视口，浏览器展示真实屏幕尺寸
 
@@ -147,66 +149,66 @@ npm run build
 
 ### 页面与导航
 
-| 工具              | 描述                                            |
-| ----------------- | ----------------------------------------------- |
-| `list_pages`      | 列出打开的页面及其快照索引（只读）              |
-| `select_page`     | 按索引选择活动页面作为后续工具的目标            |
-| `new_page`        | 创建新页面（或复用 `about:blank`）并导航        |
-| `navigate_page`   | 在当前页面导航、后退、前进或刷新                |
-| `list_frames`     | 列出当前页面所有 frame/iframe 及其索引（只读）  |
-| `select_frame`    | 按索引选择当前页面中的执行 frame                |
-| `click_element`   | 严格匹配并派发真实 CDP 点击到单个可见元素       |
-| `fill_element`    | 严格匹配并向单个可见可编辑元素派发真实 CDP 输入 |
-| `press_key`       | 向当前焦点或单个可见元素派发真实 CDP 按键       |
-| `take_screenshot` | 截取视口或整页截图（内联返回或落盘）            |
+| 工具              | 描述                                                    |
+| ----------------- | ------------------------------------------------------- |
+| `list_pages`      | 列出打开的页面及其快照索引（只读）                      |
+| `select_page`     | 按快照索引选择标签页并回到主帧。同页主帧重选保留暂停态  |
+| `new_page`        | 打开 URL 或复用 `about:blank`，返回包含所选标签页的分页 |
+| `navigate_page`   | 导航、前进、后退或刷新，遇断点可提前返回 `paused: true` |
+| `list_frames`     | 列出当前页面所有 frame/iframe 及其索引（只读）          |
+| `select_frame`    | 按索引选择当前页面中的执行 frame                        |
+| `click_element`   | 严格匹配并派发真实 CDP 点击到单个可见元素               |
+| `fill_element`    | 严格匹配并向单个可见可编辑元素派发真实 CDP 输入         |
+| `press_key`       | 向当前焦点或单个可见元素派发真实 CDP 按键               |
+| `take_screenshot` | 截取视口或整页截图（内联返回或落盘）                    |
 
 ### 脚本分析
 
-| 工具                 | 描述                                                 |
-| -------------------- | ---------------------------------------------------- |
-| `list_scripts`       | 列出当前调试上下文加载的所有 JavaScript 脚本（只读） |
-| `get_script_source`  | 按行范围或字符偏移读取脚本源码（有界只读）           |
-| `save_script_source` | 保存完整脚本或 WASM 二进制到本地文件                 |
-| `search_in_sources`  | 在已加载脚本中按字面量或正则检索代码（只读）         |
+| 工具                 | 描述                                                       |
+| -------------------- | ---------------------------------------------------------- |
+| `list_scripts`       | 列出当前调试上下文加载的所有 JavaScript 脚本（只读）       |
+| `get_script_source`  | 按行范围或原始 UTF-16 偏移读取 JS，WASM 仅返回长度信息     |
+| `save_script_source` | 保存完整脚本或 WASM 二进制到本地文件                       |
+| `search_in_sources`  | 按字面量或正则检索，返回命中行、首个命中位置和搜索覆盖情况 |
 
 ### 断点、预注入与执行控制
 
-| 工具                      | 描述                                                           |
-| ------------------------- | -------------------------------------------------------------- |
-| `set_breakpoint`          | 按 URL 坐标、`scriptId` 坐标（支持 inline/eval）或文本设置断点 |
-| `break_on_xhr`            | 按 URL 子串设置 XHR/Fetch 断点                                 |
-| `break_on_event`          | 按事件名（如 `click`、`submit`、`message`）设置事件监听断点    |
-| `break_on_dom`            | 在单个 DOM 节点上设置子树/属性/移除变更断点                    |
-| `set_pause_on_exceptions` | 设置异常暂停模式（`none` / `uncaught` / `all`）                |
-| `remove_breakpoint`       | 按显式 action 移除单个代码/XHR/事件/DOM 断点或全部断点         |
-| `list_breakpoints`        | 列出所有活动代码/XHR/事件/DOM 断点与异常暂停状态（只读）       |
-| `add_init_script`         | 注册当前页文档加载前主世界预注入脚本（后续导航/刷新生效）      |
-| `list_init_scripts`       | 列出当前页已注册的预注入脚本（只读）                           |
-| `remove_init_script`      | 按 ID 或 `all=true` 移除当前页预注入脚本                       |
-| `get_paused_info`         | 查询当前暂停态（未暂停返回 `paused: false`）、调用栈与作用域   |
-| `pause_or_resume`         | 用显式 action 暂停或恢复执行                                   |
-| `step`                    | 单步调试（`over`/`into`/`out`），返回位置、参数与源码片段      |
+| 工具                      | 描述                                                               |
+| ------------------------- | ------------------------------------------------------------------ |
+| `set_breakpoint`          | 按 URL、`scriptId` 坐标或文本设断点，`restorable` 表示能否尝试恢复 |
+| `break_on_xhr`            | 按 URL 子串设置 XHR/Fetch 断点                                     |
+| `break_on_event`          | 按事件名（如 `click`、`submit`、`message`）设置事件监听断点        |
+| `break_on_dom`            | 在单个 DOM 节点上设置子树/属性/移除变更断点                        |
+| `set_pause_on_exceptions` | 设置异常暂停模式（`none` / `uncaught` / `all`）                    |
+| `remove_breakpoint`       | 按显式 action 移除单个代码/XHR/事件/DOM 断点或全部断点             |
+| `list_breakpoints`        | 列出所有活动代码/XHR/事件/DOM 断点与异常暂停状态（只读）           |
+| `add_init_script`         | 注册当前页文档加载前主世界预注入脚本（后续导航/刷新生效）          |
+| `list_init_scripts`       | 列出当前页已注册的预注入脚本（只读）                               |
+| `remove_init_script`      | 按 ID 或 `all=true` 移除当前页预注入脚本，已执行的效果保留         |
+| `get_paused_info`         | 查询当前暂停态（未暂停返回 `paused: false`）、调用栈与作用域       |
+| `pause_or_resume`         | 用显式 action 暂停或恢复执行                                       |
+| `step`                    | 单步调试（`over`/`into`/`out`），返回位置、参数与源码片段          |
 
 ### 网络与 WebSocket
 
 | 工具                         | 描述                                                                   |
 | ---------------------------- | ---------------------------------------------------------------------- |
-| `list_network_requests`      | 过滤列出已捕获 HTTP(S) 请求或按 `cookieName` 追踪 `Set-Cookie`（只读） |
-| `get_network_request`        | 按 `reqid` 读取单条请求的有界详情（只读）                              |
+| `list_network_requests`      | 按大写 `methods` 等过滤请求，或按 `cookieName` 追踪响应的 `Set-Cookie` |
+| `get_network_request`        | 按 `reqid` 读取请求详情，头和正文预览按 UTF-8 字节限制                 |
 | `save_network_request`       | 按 `reqid` 导出完整无截断的 headers/body/query 到本地文件              |
 | `clear_network_requests`     | 清空当前页内存中的请求队列、body cache 与 initiator 映射               |
 | `set_blocked_urls`           | 按通配模式列表屏蔽当前页后续网络请求（传 `[]` 清空）                   |
-| `get_request_initiator`      | 按 `reqid` 获取触发请求的 JavaScript 调用栈（只读）                    |
-| `list_websocket_connections` | 列出当前页已捕获的 WebSocket 连接（只读）                              |
+| `get_request_initiator`      | 读取已采集的请求发起栈，采集启动前的请求可能没有记录                   |
+| `list_websocket_connections` | 列出当前页连接及握手状态，按需启动采集，无法回溯                       |
 | `get_websocket_messages`     | 按 `wsid` 读取 WebSocket 帧列表、单帧详情或载荷模式聚类（只读）        |
 
 ### 浏览器状态
 
-| 工具              | 描述                                                                                      |
-| ----------------- | ----------------------------------------------------------------------------------------- |
-| `list_cookies`    | 读取当前页 HTTP(S) frames 生效的完整 Cookie，含 `HttpOnly`/`Secure`/`SameSite`（只读）    |
-| `clear_site_data` | 清理当前站点相关 cookies、origin storage 和 sessionStorage；可显式选择清理全局 HTTP cache |
-| `emulate_device`  | 浏览器底层移动/设备仿真（视口、DPR、触控、HTTP UA、locale、时区；`reset=true` 还原）      |
+| 工具              | 描述                                                                                   |
+| ----------------- | -------------------------------------------------------------------------------------- |
+| `list_cookies`    | 读取当前页 HTTP(S) frames 生效的完整 Cookie，含 `HttpOnly`/`Secure`/`SameSite`（只读） |
+| `clear_site_data` | 清理匹配页面及帧 URL 的 Cookie、相关来源存储和帧会话存储，可选清全局 HTTP 缓存         |
+| `emulate_device`  | 设置设备参数、语言和时区。先校验时区，`reset=true` 清除覆盖                            |
 
 ### 运行时求值
 
@@ -216,7 +218,7 @@ npm run build
 
 ## 配置选项
 
-CLI 保持精简，所有 flag 都是可选项。**99% 场景默认即可**。涉及本地文件时，建议用 `--allowedRoots` 限定 Agent 可读写的目录。
+所有选项均可省略。`--browserUrl` 连接已有浏览器，与 `--cloak` 互斥。`--isolated` 只对本服务启动的浏览器生效。涉及本地文件时，可用 `--allowedRoots` 限定读写目录。
 
 | 选项               | 描述                                                                                                                                                                                                                      | 默认值  |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |

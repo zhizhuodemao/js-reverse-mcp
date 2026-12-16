@@ -39,18 +39,18 @@ Thanks to Infistar.cc for sponsoring js-reverse-mcp and providing model-service 
 
 Positioning: Claude Code / Codex model API configuration support.
 
-## Design Philosophy & Goal (AI-Native)
+## Reading results across calls
 
-> **Highest Design Principle**: Every tool, every parameter, and every returned field must explain **what judgment it helps the AI make**, **what mistake it prevents**, or **which unnecessary tool call it eliminates**.
+Use `structuredContent.data` for follow-up calls. The `summary` and text are for display. If `ok` is false, inspect `error.code` and `error.retryable`. Input validation can also fail at the JSON-RPC layer.
 
-`js-reverse-mcp` is neither a 1:1 Chrome DevTools Protocol wrapper nor a headless scraping framework. It provides an **orthogonal, strictly constrained, boundary-honest set of browser reverse-engineering primitives** for AI agents:
+| Question                            | What to check                                                                                                                                                                                                               |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Is the same target still selected?  | `pageIdx` and `frameIdx` are snapshot indices. If `frameSelectionInvalidated` is true, select a live frame. `frameIndex` identifies a paused stack frame or a WebSocket frame, depending on the tool.                       |
+| Did a search cover the scripts?     | Check `searchedScripts` and `failedScripts`. `totalMatches` counts matching lines. Use the hit's `scriptId` and `offset` for a source slice, or `lineNumber` and `columnNumber` for a breakpoint.                           |
+| Does an empty list mean no traffic? | HTTP recording starts at attachment. Initiators and WebSockets start on demand. `captureJustStarted` indicates that this call started WebSocket capture.                                                                    |
+| Is it safe to repeat an evaluation? | A timeout or save failure can follow page changes. An existing destination normally blocks execution before the script runs. A result of `undefined` with `outputFile` fails after execution and leaves the file untouched. |
 
-- **Declare boundaries, never teach strategy**: Tool schemas and outputs state hard facts and limits (scope, non-retroactive capture, FIFO eviction, ID expiration, truncation limits, visibility gaps) without workflow lectures or `Tip:`/`Next step:` noise; strategy belongs in skills or prompts.
-- **Methods are constraints, zero silent ignores**: Mutually exclusive or state-invalid parameters fail explicitly with `INVALID_ARGUMENT` / `PRECONDITION_FAILED`. Self-signed `confirm` flags are replaced by MCP host `annotations`, while `confirmOverwrite` stays as a real boundary against overwriting existing files.
-- **Orthogonal primitives & single source of truth**: Retained snapshots (pages, frames, network, WebSocket, scripts) split cleanly into list / detail / export primitives so read-only tools stay purely `readOnlyHint: true`. Text and `structuredContent` render from the same domain snapshot, and every tool declares an `outputSchema`.
-- **Complete reverse-engineering primitives**: URL / `scriptId` (inline & eval) / text breakpoints, per-page pre-load main-world injection (`add_init_script`), full `HttpOnly`-aware cookie snapshots (`list_cookies`) plus `Set-Cookie` provenance, and local-file export/input round-trips.
-
-See **[docs/design.en.md](docs/design.en.md)** for the full architecture and runtime boundaries, and **[docs/tool-reference.md](docs/tool-reference.md)** for auto-generated tool contracts.
+The [runtime guide](docs/design.en.md) describes target lifetimes, limits and side effects. The [generated tool reference](docs/tool-reference.md) lists parameters and result fields for each tool.
 
 ## Dedicated Patchright Fork
 
@@ -58,7 +58,7 @@ This server depends on [`@zhizhuodemao/patchright`](https://www.npmjs.com/packag
 
 ## Requirements
 
-- [Node.js](https://nodejs.org/) v20.19 or later
+- [Node.js](https://nodejs.org/) `^20.19.0 || ^22.12.0 || >=23` as specified by `package.json`. For development, use Node 22.x starting at 22.12.0.
 - [Chrome](https://www.google.com/chrome/) stable
 
 ## Quick Start (npx)
@@ -107,7 +107,7 @@ code --add-mcp '{"name":"js-reverse","command":"npx","args":["js-reverse-mcp"]}'
 ```bash
 git clone https://github.com/zhizhuodemao/js-reverse-mcp.git
 cd js-reverse-mcp
-npm install
+npm ci
 npm run build
 ```
 
@@ -124,6 +124,8 @@ Then use local path in your MCP configuration:
 }
 ```
 
+The `node` command above runs this checkout's compiled entry point. After source changes, run `npm run build` and restart the MCP server in your client. An `npx js-reverse-mcp` configuration can resolve a different installation. Check the launch command and path when comparing versions.
+
 ## Anti-Detection (Supporting Capability)
 
 The MCP wrapper performs **zero implicit JS stealth injection**; anti-detection lives in two orthogonal layers (see [docs/anti-detection-work.en.md](docs/anti-detection-work.en.md) and [docs/cloak.en.md](docs/cloak.en.md)):
@@ -137,7 +139,7 @@ The MCP wrapper performs **zero implicit JS stealth injection**; anti-detection 
 
 Other navigation-level safeguards (both modes):
 
-- **Silent CDP navigation** — page-load tools, frame listing/selection, and ordinary `evaluate_script` calls never activate `Debugger.enable`; request collection stays Playwright-level until a tool explicitly needs CDP
+- **Debugger lifecycle** — Navigation, frame selection and ordinary evaluation do not start a fresh debugger. Once debugging is active, a document or target change can reattach it.
 - **Explicit referer** — `new_page` and `navigate_page` do not inject a hidden referer; pass `referer` explicitly when needed
 - **Real OS viewport** — Playwright's fake 1280×720 viewport is disabled; the browser shows your real screen size
 
@@ -147,66 +149,66 @@ When to enable `--cloak`: only for sites that block you on fingerprint despite a
 
 ### Page & Navigation
 
-| Tool              | Description                                                                 |
-| ----------------- | --------------------------------------------------------------------------- |
-| `list_pages`      | List open browser pages with snapshot indices (read-only)                   |
-| `select_page`     | Select an open page by index as the target for subsequent tools             |
-| `new_page`        | Open a URL in a new page (or reusable `about:blank`) and select it          |
-| `navigate_page`   | Navigate, go back, forward, or reload the selected page                     |
-| `list_frames`     | List frames (main frame and iframes) with snapshot indices (read-only)      |
-| `select_frame`    | Select a frame by index within the selected page                            |
-| `click_element`   | Strictly resolve and dispatch a real CDP click on one visible element       |
-| `fill_element`    | Strictly resolve and dispatch real CDP text input on one editable element   |
-| `press_key`       | Dispatch a real CDP key press on the active or one verified visible element |
-| `take_screenshot` | Capture a viewport or full-page screenshot (inline attachment or file)      |
+| Tool              | Description                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------------- |
+| `list_pages`      | List open browser pages with snapshot indices (read-only)                                             |
+| `select_page`     | Select a tab and return to its main frame. Reselecting the current main frame preserves a pause       |
+| `new_page`        | Open a URL or reuse `about:blank` and return the slice containing the selected tab                    |
+| `navigate_page`   | Navigate, traverse history or reload. A breakpoint can return `paused: true` before loading completes |
+| `list_frames`     | List frames (main frame and iframes) with snapshot indices (read-only)                                |
+| `select_frame`    | Select a frame by index within the selected page                                                      |
+| `click_element`   | Strictly resolve and dispatch a real CDP click on one visible element                                 |
+| `fill_element`    | Strictly resolve and dispatch real CDP text input on one editable element                             |
+| `press_key`       | Dispatch a real CDP key press on the active or one verified visible element                           |
+| `take_screenshot` | Capture a viewport or full-page screenshot (inline attachment or file)                                |
 
 ### Script Analysis
 
-| Tool                 | Description                                                                 |
-| -------------------- | --------------------------------------------------------------------------- |
-| `list_scripts`       | List JavaScript scripts loaded in the selected debugger context (read-only) |
-| `get_script_source`  | Read bounded source by line range or character offset (read-only)           |
-| `save_script_source` | Save full JavaScript or WASM source to a local file                         |
-| `search_in_sources`  | Search strings or regex across loaded scripts (read-only)                   |
+| Tool                 | Description                                                                              |
+| -------------------- | ---------------------------------------------------------------------------------------- |
+| `list_scripts`       | List JavaScript scripts loaded in the selected debugger context (read-only)              |
+| `get_script_source`  | Read JS by line range or raw UTF-16 offset. WASM returns size metadata                   |
+| `save_script_source` | Save full JavaScript or WASM source to a local file                                      |
+| `search_in_sources`  | Search by literal or regex and report matching lines, first-hit coordinates and coverage |
 
 ### Breakpoints, Init Scripts & Execution Control
 
-| Tool                      | Description                                                                                |
-| ------------------------- | ------------------------------------------------------------------------------------------ |
-| `set_breakpoint`          | Set a breakpoint by URL coords, `scriptId` coords (inline/eval), or text                   |
-| `break_on_xhr`            | Set an XHR/Fetch breakpoint by URL substring                                               |
-| `break_on_event`          | Set an event listener breakpoint by event name (e.g. `click`, `submit`, `message`)         |
-| `break_on_dom`            | Set a DOM mutation breakpoint (`subtree-modified` / `attribute-modified` / `node-removed`) |
-| `set_pause_on_exceptions` | Configure V8 exception pausing (`none` / `uncaught` / `all`)                               |
-| `remove_breakpoint`       | Remove one code/XHR/event/DOM breakpoint or clear all breakpoints                          |
-| `list_breakpoints`        | List active code/XHR/event/DOM breakpoints and exception pause state (read-only)           |
-| `add_init_script`         | Register a main-world pre-load script for future navigations of the selected page          |
-| `list_init_scripts`       | List active pre-load init scripts on the selected page (read-only)                         |
-| `remove_init_script`      | Remove one init script by ID or all on the selected page                                   |
-| `get_paused_info`         | Read pause state (`paused: false` while running), call stack, and scopes (read-only)       |
-| `pause_or_resume`         | Explicitly pause or resume execution                                                       |
-| `step`                    | Step `over`, `into`, or `out` and return frame location, args, and snippet                 |
+| Tool                      | Description                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------- |
+| `set_breakpoint`          | Set a URL, script ID or text breakpoint. `restorable` indicates eligibility for restoration |
+| `break_on_xhr`            | Set an XHR/Fetch breakpoint by URL substring                                                |
+| `break_on_event`          | Set an event listener breakpoint by event name (e.g. `click`, `submit`, `message`)          |
+| `break_on_dom`            | Set a DOM mutation breakpoint (`subtree-modified` / `attribute-modified` / `node-removed`)  |
+| `set_pause_on_exceptions` | Configure V8 exception pausing (`none` / `uncaught` / `all`)                                |
+| `remove_breakpoint`       | Remove one code/XHR/event/DOM breakpoint or clear all breakpoints                           |
+| `list_breakpoints`        | List active code/XHR/event/DOM breakpoints and exception pause state (read-only)            |
+| `add_init_script`         | Register a main-world pre-load script for future navigations of the selected page           |
+| `list_init_scripts`       | List active pre-load init scripts on the selected page (read-only)                          |
+| `remove_init_script`      | Remove one or all hooks on the selected page. Effects of prior executions remain            |
+| `get_paused_info`         | Read pause state (`paused: false` while running), call stack, and scopes (read-only)        |
+| `pause_or_resume`         | Explicitly pause or resume execution                                                        |
+| `step`                    | Step `over`, `into`, or `out` and return frame location, args, and snippet                  |
 
 ### Network & WebSocket
 
-| Tool                         | Description                                                                             |
-| ---------------------------- | --------------------------------------------------------------------------------------- |
-| `list_network_requests`      | Filter captured HTTP(S) requests or trace `Set-Cookie` by `cookieName` (read-only)      |
-| `get_network_request`        | Read bounded inline details for one `reqid` (read-only)                                 |
-| `save_network_request`       | Export exact unredacted headers/body/query data for one `reqid` to a local file         |
-| `clear_network_requests`     | Clear the selected page's in-memory request queue, body cache, and initiator map        |
-| `set_blocked_urls`           | Replace the CDP blocked URL wildcard pattern list on the selected page (`[]` clears)    |
-| `get_request_initiator`      | Get the JavaScript call stack that initiated one `reqid` (read-only)                    |
-| `list_websocket_connections` | List captured WebSocket connections for the selected page (read-only)                   |
-| `get_websocket_messages`     | Read retained frames, single-frame detail, or pattern groups for one `wsid` (read-only) |
+| Tool                         | Description                                                                                                 |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `list_network_requests`      | Filter requests using uppercase `methods` and other filters, or trace response `Set-Cookie` by `cookieName` |
+| `get_network_request`        | Read a retained request by `reqid` with UTF-8 byte limits on header and body previews                       |
+| `save_network_request`       | Export exact unredacted headers/body/query data for one `reqid` to a local file                             |
+| `clear_network_requests`     | Clear the selected page's in-memory request queue, body cache, and initiator map                            |
+| `set_blocked_urls`           | Replace the CDP blocked URL wildcard pattern list on the selected page (`[]` clears)                        |
+| `get_request_initiator`      | Read a captured initiator stack. Requests predating capture may have no stack                               |
+| `list_websocket_connections` | List captured connections and handshake state. Capture starts on demand without backfill                    |
+| `get_websocket_messages`     | Read retained frames, single-frame detail, or pattern groups for one `wsid` (read-only)                     |
 
 ### Browser State
 
-| Tool              | Description                                                                                             |
-| ----------------- | ------------------------------------------------------------------------------------------------------- |
-| `list_cookies`    | List effective cookies for the selected page's HTTP(S) frames including `HttpOnly`/`Secure` (read-only) |
-| `clear_site_data` | Clear current-site cookies, origin storage, and sessionStorage; optionally clear the global HTTP cache  |
-| `emulate_device`  | Browser-level mobile/device emulation (viewport, DPR, touch, HTTP UA, locale, timezone; `reset=true`)   |
+| Tool              | Description                                                                                                       |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `list_cookies`    | List effective cookies for the selected page's HTTP(S) frames including `HttpOnly`/`Secure` (read-only)           |
+| `clear_site_data` | Clear URL-matched cookies, frame-origin storage and frame session storage. Global HTTP cache clearing is optional |
+| `emulate_device`  | Apply device, locale and validated time zone overrides. `reset=true` clears them                                  |
 
 ### Runtime Evaluation
 
@@ -216,7 +218,7 @@ When to enable `--cloak`: only for sites that block you on fingerprint despite a
 
 ## Configuration Options
 
-The CLI stays intentionally small and every flag is optional. Default behavior is what you want 99% of the time. When local files are involved, use `--allowedRoots` to restrict which directories the Agent may read and write.
+All flags are optional. `--browserUrl` connects to an existing browser and conflicts with `--cloak`. `--isolated` applies to browsers launched by the server. Use `--allowedRoots` to restrict local file access.
 
 | Option             | Description                                                                                                                                                                                                                                                                                           | Default |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
