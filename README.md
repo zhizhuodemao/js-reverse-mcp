@@ -67,7 +67,7 @@ code --add-mcp '{"name":"js-reverse","command":"npx","args":["-y","js-reverse-mc
 
 ## 运行模式与安全边界
 
-- **浏览器实例**：默认启动独立持久化配置的系统 Chrome；临时会话可追加 `--isolated`；复用已有浏览器见 [连接现有 Chrome](docs/cdp-endpoint.md)。
+- **浏览器实例**：默认启动独立持久化配置的系统 Chrome；可用 `--session work` 创建/复用命名持久化会话，追加 `--restore-session` 可恢复该配置上次打开的标签页和窗口，也可用 `--profile /path/to/profile` 指定独立配置目录；临时会话使用 `--isolated`；复用已有浏览器见 [连接现有 Chrome](docs/cdp-endpoint.md)。
 - **权限与隔离**：仅调试已获授权的页面。文件读写默认不限制目录，生产使用建议追加 `--allowedRoots /path/to/workspace`（启用后同时禁止直接访问 `file:` 页面）。
 
 **延伸文档**：[架构与运行契约](docs/design.md) · [CLI 启动参数](docs/tool-reference.md#cli-configuration) · [Patchright 反检测说明](docs/anti-detection-work.md) · [CloakBrowser 指纹方案](docs/cloak.md) · [模型 API 配置](docs/model-api-setup.md) · [本地开发与贡献](CONTRIBUTING.md)

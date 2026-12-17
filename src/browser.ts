@@ -29,7 +29,7 @@ let browserResult: BrowserResult | undefined;
 const browserStart = new SingleFlight<BrowserResult>();
 
 const BROWSER_OCCUPIED_MESSAGE =
-  'The MCP browser is currently occupied by another session. Ask the user to close the other MCP/browser debugging window, or start a separate session with --isolated or a different --browserUrl.';
+  'The MCP browser is currently occupied by another session. Ask the user to close the other MCP/browser debugging window, or start a separate session with --isolated, --session <name>, or a different --browserUrl.';
 
 // Persistent user data directories.
 //
@@ -120,6 +120,8 @@ export async function ensureBrowserConnected(options: {
 
 interface McpLaunchOptions {
   userDataDir?: string;
+  session?: string;
+  restoreSession?: boolean;
   isolated: boolean;
   logFile?: fs.WriteStream;
   cloak?: boolean;
@@ -137,10 +139,24 @@ export async function launch(
   // Cloak and non-cloak modes use SEPARATE persistent profile directories —
   // they're different browsers with different feature sets, sharing profile
   // state breaks both.
-  const persistentProfileDir = isolated
-    ? undefined
-    : (options.userDataDir ??
-      (options.cloak ? DEFAULT_CLOAK_DATA_DIR : DEFAULT_USER_DATA_DIR));
+  const defaultProfileDir = options.cloak
+    ? DEFAULT_CLOAK_DATA_DIR
+    : DEFAULT_USER_DATA_DIR;
+  let persistentProfileDir: string | undefined;
+  if (isolated) {
+    persistentProfileDir = undefined;
+  } else if (options.session) {
+    persistentProfileDir = path.join(
+      path.dirname(defaultProfileDir),
+      options.cloak ? 'cloak-sessions' : 'sessions',
+      `session-${options.session}`,
+    );
+  } else {
+    persistentProfileDir = path.resolve(
+      options.userDataDir ?? defaultProfileDir,
+    );
+  }
+
   const cloakSetup = options.cloak
     ? await setupCloak(persistentProfileDir)
     : null;
@@ -161,6 +177,9 @@ export async function launch(
     '--hide-crash-restore-bubble',
     ...(cloakSetup?.args ?? []),
   ];
+  if (options.restoreSession && !isolated) {
+    args.push('--restore-last-session');
+  }
 
   // System Chrome stable when not using cloak; cloak provides its own binary.
   const channel = executablePath ? undefined : 'chrome';
@@ -204,6 +223,9 @@ export async function launch(
       headless: false,
       chromiumSandbox: true,
       args,
+      ...(options.restoreSession
+        ? {ignoreDefaultArgs: ['about:blank']}
+        : {}),
       ...contextOptions,
     });
 

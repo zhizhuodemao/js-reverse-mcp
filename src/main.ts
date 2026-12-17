@@ -93,6 +93,9 @@ async function getContext(): Promise<McpContext> {
   } else {
     result = await ensureBrowserLaunched({
       isolated: args.isolated,
+      userDataDir: args.profile,
+      session: args.session,
+      restoreSession: args.restoreSession,
       logFile,
       cloak: args.cloak,
     });

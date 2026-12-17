@@ -67,7 +67,7 @@ code --add-mcp '{"name":"js-reverse","command":"npx","args":["-y","js-reverse-mc
 
 ## Runtime Modes & Safety Boundaries
 
-- **Browser lifecycle**: Launches system Chrome with a dedicated persistent profile by default. Append `--isolated` for an ephemeral session, or see [Connect to an existing Chrome](docs/cdp-endpoint.en.md).
+- **Browser lifecycle**: Launches system Chrome with a dedicated persistent profile by default. Use `--session work` for a named persistent session, add `--restore-session` to reopen that profile’s previous tabs and windows, or use `--profile /path/to/profile` for an explicit user-data directory. Append `--isolated` for an ephemeral session, or see [Connect to an existing Chrome](docs/cdp-endpoint.en.md).
 - **Authorization & filesystem scope**: Only debug pages you are authorized to inspect. Local file tools are unrestricted by default; pass `--allowedRoots /path/to/workspace` to confine file reads/writes (also blocks direct `file:` navigation).
 
 **Further reading**: [Architecture & runtime contracts](docs/design.en.md) · [CLI options](docs/tool-reference.md#cli-configuration) · [Patchright anti-detection](docs/anti-detection-work.en.md) · [CloakBrowser](docs/cloak.en.md) · [Model API setup (Chinese)](docs/model-api-setup.md) · [Development & contributing](CONTRIBUTING.md)
