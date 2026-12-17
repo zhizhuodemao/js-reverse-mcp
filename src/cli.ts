@@ -30,24 +30,23 @@ export const cliOptions = {
     description:
       'Create a temporary user-data-dir that is auto-cleaned when the browser closes. Use this for runs where you do NOT want cookies/localStorage to persist into your default profile.',
     default: false,
-    conflicts: ['session', 'profile', 'restoreSession'],
   },
   session: {
     type: 'string',
     description:
       'Select a named persistent local Chrome session (lowercase letters, digits, hyphens and underscores). Run one MCP process per session.',
-    conflicts: ['profile', 'browserUrl', 'isolated'],
+    conflicts: ['profile', 'browserUrl'],
   },
   profile: {
     type: 'string',
     description: 'Path to a dedicated persistent Chrome user-data directory.',
-    conflicts: ['session', 'browserUrl', 'isolated'],
+    conflicts: ['session', 'browserUrl'],
   },
   restoreSession: {
     type: 'boolean',
     description:
       'Ask local Chrome to reopen the selected profile’s last tabs and windows at startup. Profile storage persists without this flag.',
-    conflicts: ['browserUrl', 'isolated'],
+    conflicts: ['browserUrl'],
   },
   logFile: {
     type: 'string',
@@ -90,6 +89,16 @@ export function parseArguments(version: string, argv = process.argv) {
       if (args.profile !== undefined && !args.profile.trim()) {
         throw new Error(
           '--profile requires a non-empty user-data directory path.',
+        );
+      }
+      if (
+        args.isolated &&
+        (args.session !== undefined ||
+          args.profile !== undefined ||
+          args.restoreSession)
+      ) {
+        throw new Error(
+          '--isolated cannot be used with persistent session options.',
         );
       }
       return true;
