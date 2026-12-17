@@ -717,6 +717,18 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
   - **Type:** boolean
   - **Default:** `false`
 
+- **`--session`**
+  Select a named persistent local Chrome session (lowercase letters, digits, hyphens and underscores). Run one MCP process per session.
+  - **Type:** string
+
+- **`--profile`**
+  Path to a dedicated persistent Chrome user-data directory.
+  - **Type:** string
+
+- **`--restoreSession`**
+  Ask local Chrome to reopen the selected profile’s last tabs and windows at startup. Profile storage persists without this flag.
+  - **Type:** boolean
+
 - **`--logFile`**
   Path to a 0600 regular file for js-reverse-mcp debug logs. Use DEBUG=mcp:_ for verbose MCP logs; never use DEBUG=_ because browser protocol logs can contain page data, cookies, scripts, and credentials.
   - **Type:** string

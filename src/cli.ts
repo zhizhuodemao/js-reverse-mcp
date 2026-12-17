@@ -31,6 +31,23 @@ export const cliOptions = {
       'Create a temporary user-data-dir that is auto-cleaned when the browser closes. Use this for runs where you do NOT want cookies/localStorage to persist into your default profile.',
     default: false,
   },
+  session: {
+    type: 'string',
+    description:
+      'Select a named persistent local Chrome session (lowercase letters, digits, hyphens and underscores). Run one MCP process per session.',
+    conflicts: ['profile', 'browserUrl'],
+  },
+  profile: {
+    type: 'string',
+    description: 'Path to a dedicated persistent Chrome user-data directory.',
+    conflicts: ['session', 'browserUrl'],
+  },
+  restoreSession: {
+    type: 'boolean',
+    description:
+      'Ask local Chrome to reopen the selected profile’s last tabs and windows at startup. Profile storage persists without this flag.',
+    conflicts: ['browserUrl'],
+  },
   logFile: {
     type: 'string',
     describe:
@@ -60,6 +77,32 @@ export function parseArguments(version: string, argv = process.argv) {
   const yargsInstance = yargs(hideBin(argv))
     .scriptName('npx js-reverse-mcp@latest')
     .options(cliOptions)
+    .check(args => {
+      if (
+        args.session !== undefined &&
+        !/^[a-z0-9_-]{1,64}$/.test(args.session)
+      ) {
+        throw new Error(
+          '--session must contain 1–64 lowercase letters, digits, hyphens or underscores.',
+        );
+      }
+      if (args.profile !== undefined && !args.profile.trim()) {
+        throw new Error(
+          '--profile requires a non-empty user-data directory path.',
+        );
+      }
+      if (
+        args.isolated &&
+        (args.session !== undefined ||
+          args.profile !== undefined ||
+          args.restoreSession)
+      ) {
+        throw new Error(
+          '--isolated cannot be used with persistent session options.',
+        );
+      }
+      return true;
+    })
     .example([
       [
         '$0',
@@ -72,6 +115,14 @@ export function parseArguments(version: string, argv = process.argv) {
       [
         '$0 --isolated',
         'Run with a throwaway profile (no cookies/localStorage saved)',
+      ],
+      [
+        '$0 --session work --restore-session',
+        'Resume a named persistent local Chrome session',
+      ],
+      [
+        '$0 --profile ./chrome-work',
+        'Use a dedicated persistent Chrome user-data directory',
       ],
       [
         '$0 --browserUrl http://127.0.0.1:9222',
