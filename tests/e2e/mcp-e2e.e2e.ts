@@ -497,7 +497,7 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     );
 
     let chromeUp = false;
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 250; i++) {
       try {
         const res = await fetch(`http://127.0.0.1:${debugPort}/json/version`);
         if (res.ok) {
