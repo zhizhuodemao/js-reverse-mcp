@@ -2,6 +2,18 @@
 
 [English](README_en.md) · [39 个工具](docs/tool-reference.md) · [架构与设计](docs/design.md) · [从 4.x 升级](docs/migration-v5.md)
 
+[![js-reverse-mcp × 模真真](images/mozhenzhen-zh-2x1-js-reverse-mcp.jpg)](https://mozhenzhen.com/go/js-reverse-mcp)
+
+🐼 **合作推荐：买 AI 别花冤枉钱！怕买贵？怕假模型？怕买错套餐或被坑？花钱前先查【模真真】**
+
+- 🏷️ **怕买贵或选错套餐？【比价 · 套餐】** 1,970+ 模型 · 49 万+ 报价，API 中转、包月 Coding 套餐按用量划算度与 163 地区官方订阅/礼品卡同台算清。
+- 🛡️ **怕买到掺假、降智模型？【验真 · 口碑】** 10,900+ 中转站 · 16.7 万+ 公开验真报告 + 画鹈鹕模型实测对比，看真实口碑、查套壳降智。
+- 🧭 **怕买号踩坑或不知道怎么开？【买号 · 指南】** 2,500+ 号商 · 4.9 万+ 商品（成品号/代充/席位），看清价格保，另附主流 AI 开通与使用指南。
+- 🎁 **想找免费额度或让 AI 助手直接查？【羊毛 · MCP】** 每日更新官方免费额度与公益站合集，收录 6,700+ AI 软件（含 5,400+ 开源），开放免密钥 MCP & Skill 一键接入。
+- ⭐ **对用户全部免费 · 自己不卖任何 AI 服务，排名与验真只看数据** 👉 去查一查：[mozhenzhen.com](https://mozhenzhen.com/go/js-reverse-mcp)
+
+---
+
 **面向 AI Agent 的浏览器 JavaScript 逆向取证与动态调试 MCP 服务。**
 
 将 Chrome DevTools 能力重构为正交、低噪音、内置协议层反检测的逆向原语，让 Antigravity、Claude Code、Codex、Cursor 等客户端在真实浏览器中完成流量溯源、源码定位、断点调试与受控验证。
@@ -70,40 +82,7 @@ code --add-mcp '{"name":"js-reverse","command":"npx","args":["-y","js-reverse-mc
 - **浏览器实例**：默认启动独立持久化配置的系统 Chrome；临时会话可追加 `--isolated`；复用已有浏览器见 [连接现有 Chrome](docs/cdp-endpoint.md)。
 - **权限与隔离**：仅调试已获授权的页面。文件读写默认不限制目录，生产使用建议追加 `--allowedRoots /path/to/workspace`（启用后同时禁止直接访问 `file:` 页面）。
 
-**延伸文档**：[架构与运行契约](docs/design.md) · [CLI 启动参数](docs/tool-reference.md#cli-configuration) · [Patchright 反检测说明](docs/anti-detection-work.md) · [CloakBrowser 指纹方案](docs/cloak.md) · [模型 API 配置](docs/model-api-setup.md) · [本地开发与贡献](CONTRIBUTING.md)
-
-## ☁️ 赞助 · Sponsored by IPWO
-
-<p align="center">
-  <a href="https://www.ipwo.net/?ref=githubmcp">
-    <img src="images/ipwo-residential-proxy.png" alt="IPWO 住宅代理：稳定连接、全球节点、多协议支持" width="100%">
-  </a>
-</p>
-
-IPWO 住宅代理支持灵活的代理配置，开发者可以根据不同任务选择相应的网络环境，用于网页访问、请求测试、地区化内容分析及自动化工作流。
-
-对于涉及 JS 逆向、浏览器调试和 Web 网络分析的项目，住宅代理也可以作为网络环境的一种补充选择，帮助开发者更灵活地满足不同地区的访问与测试需求。
-
-👉 [免费测试入口](https://www.ipwo.net/?ref=githubmcp)，9 折优惠码：`0204`
-
-## ☁️ 赞助 · Sponsored by Infistar.cc 无限星河
-
-<p align="center">
-  <a href="https://www.infistar.cc/register?aff=JJXMRC86&amp;ref_source=link">
-    <img src="images/infistar-model-api.png" alt="Infistar.cc 无限星河：一站式全球大模型 API 服务平台" width="100%">
-  </a>
-</p>
-
-**js-reverse-mcp × Infistar.cc 无限星河｜全模型 API · 稳定驱动 AI 辅助调试**
-
-感谢 Infistar.cc 无限星河赞助并为 js-reverse-mcp 提供模型服务支持！
-
-- ⚡ **稳定承载复杂调试任务**：提供企业级高并发通道与多节点冗余，价格低至官方渠道 1 折，减少限流、429 和长任务断连问题。
-- 🧠 **一个 API Key 接入主流模型**：支持 ChatGPT、Claude、Gemini、Kimi、GLM、DeepSeek 等模型，适配 Claude Code、Codex、Cursor 等 AI 编程工具。
-- 🔎 **助力授权调试与安全研究**：适用于脚本检索、断点分析、网络请求追踪、调用栈检查和代码逻辑理解等多步骤任务。
-- 📦 **项目用户专属福利**：通过 [专属推广链接](https://www.infistar.cc/register?aff=JJXMRC86&ref_source=link) 注册并完成首次调用，即可领取 5 美元等值测试额度 / 首充专属优惠。
-
-定位：Claude Code / Codex 模型 API 配置支持。
+**延伸文档**：[架构与运行契约](docs/design.md) · [CLI 启动参数](docs/tool-reference.md#cli-configuration) · [Patchright 反检测说明](docs/anti-detection-work.md) · [CloakBrowser 指纹方案](docs/cloak.md) · [本地开发与贡献](CONTRIBUTING.md)
 
 ## 许可证
 
