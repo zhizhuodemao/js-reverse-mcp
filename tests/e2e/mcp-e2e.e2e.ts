@@ -256,6 +256,53 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
           });
           res.end('window.__oopifScript = 42;');
           return;
+        case '/closed-shadow-host':
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+          res.end(
+            `<!doctype html><html><body><iframe name="shadow-kid" src="/closed-shadow-frame"></iframe></body></html>`,
+          );
+          return;
+        case '/closed-shadow-frame':
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+          res.end(`<!doctype html><html><body><script>
+            const host = document.createElement('div');
+            host.style.cssText = 'width:130px;height:24px;';
+            document.body.appendChild(host);
+            const sr = host.attachShadow({mode: 'closed'});
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.style.cssText = 'display:block;width:130px;height:24px;opacity:0;';
+            sr.appendChild(cb);
+            window.__frameClosedClick = null;
+            cb.addEventListener('click', e => {
+              window.__frameClosedClick = {isTrusted: e.isTrusted, checked: cb.checked};
+            });
+          </script></body></html>`);
+          return;
+        case '/instant-nav':
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+          res.end(`<!doctype html><html><body>
+            <form id="f" method="POST" action="/instant-nav-after"><input name="ok" value="1"></form>
+            <script>
+              window.__triggerInstantNav = () => fetch('/instant-nav-body')
+                .then(r => r.text())
+                .then(() => { document.getElementById('f').submit(); });
+            </script>
+          </body></html>`);
+          return;
+        case '/instant-nav-body': {
+          const payload = 'INSTANT_NAV_BODY_' + 'Z'.repeat(4096);
+          res.writeHead(200, {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Content-Length': String(Buffer.byteLength(payload)),
+          });
+          res.end(payload);
+          return;
+        }
+        case '/instant-nav-after':
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+          res.end('<!doctype html><html><body>NAV_COMPLETE</body></html>');
+          return;
         case '/b':
           res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
           res.end(
@@ -2655,5 +2702,265 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     const cleared = await callTool('remove_init_script', {all: true});
     assert.deepEqual(cleared.structured?.data?.removedIds, [secondId]);
     assert.equal(await readHook(), false);
+  });
+
+  await test('take_screenshot exposes CSS viewport metadata and click_element(x, y) clicks Closed Shadow DOM with isTrusted=true', async () => {
+    await callTool('navigate_page', {url: baseUrl + '/b'});
+
+    const shot = await callTool('take_screenshot', {format: 'png'});
+    assert.equal(shot.structured?.ok, true, shot.text);
+    const vp = shot.structured?.data?.viewport as
+      | {width: number; height: number; devicePixelRatio: number}
+      | undefined;
+    assert.ok(vp && vp.width > 0 && vp.height > 0 && vp.devicePixelRatio > 0);
+
+    // Mount a Closed Shadow DOM 130x24 opacity:0 checkbox and record click trust
+    const mounted = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: `() => {
+        const host = document.createElement('div');
+        host.style.cssText = 'position:fixed;left:40px;top:40px;width:130px;height:24px;z-index:99999;';
+        document.body.appendChild(host);
+        const sr = host.attachShadow({mode: 'closed'});
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.style.cssText = 'display:block;width:130px;height:24px;opacity:0;margin:0;cursor:pointer;';
+        sr.appendChild(cb);
+        window.__closedClick = null;
+        cb.addEventListener('click', e => {
+          window.__closedClick = {isTrusted: e.isTrusted, checked: cb.checked};
+        });
+        return {shadowRootIsNull: host.shadowRoot === null};
+      }`,
+    });
+    assert.deepEqual(mounted.structured?.data?.value, {shadowRootIsNull: true});
+
+    // Out-of-bounds coordinate click is rejected cleanly
+    const oob = await callTool('click_element', {
+      x: vp.width + 50,
+      y: 10,
+    });
+    assert.equal(oob.structured?.error?.code, 'INVALID_ARGUMENT');
+
+    // In-bounds top-page CSS viewport coordinate click pierces Closed Shadow DOM
+    const clicked = await callTool('click_element', {x: 80, y: 52});
+    assert.equal(clicked.structured?.ok, true, clicked.text);
+    assert.deepEqual(clicked.structured?.data, {
+      action: 'click',
+      x: 80,
+      y: 52,
+    });
+
+    const clickState = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => window.__closedClick',
+    });
+    assert.deepEqual(clickState.structured?.data?.value, {
+      isTrusted: true,
+      checked: true,
+    });
+  });
+
+  await test('add_init_script(allFrames: true) injects into cross-origin OOPIF at document_start without HTML rewriting', async () => {
+    // 1. Default allFrames=false must NOT leak into cross-origin OOPIF
+    const mainOnly = await callTool('add_init_script', {
+      name: 'main-session-only',
+      source: 'window.__mainOnly = (window.__mainOnly || 0) + 1;',
+    });
+    assert.equal(mainOnly.structured?.ok, true, mainOnly.text);
+    assert.equal(mainOnly.structured?.data?.allFrames, false);
+
+    // 2. allFrames=true injects into main frame AND cross-origin OOPIF at document_start
+    const crossHook = await callTool('add_init_script', {
+      name: 'all-frames-hook',
+      allFrames: true,
+      source: 'window.__allFramesHook = (window.__allFramesHook || 0) + 1;',
+    });
+    assert.equal(crossHook.structured?.ok, true, crossHook.text);
+    assert.equal(crossHook.structured?.data?.allFrames, true);
+
+    const listed = await callTool('list_init_scripts', {});
+    const scripts = listed.structured?.data?.scripts as Array<{
+      id: string;
+      allFrames: boolean;
+    }>;
+    assert.ok(
+      scripts.some(
+        s => s.id === crossHook.structured?.data?.id && s.allFrames === true,
+      ),
+    );
+
+    await callTool('navigate_page', {url: `${baseUrl}/oopif-host`});
+    // Wait for cross-origin OOPIF to attach
+    let oopifFrameIdx: number | undefined;
+    for (let i = 0; i < 30; i++) {
+      const framesRes = await callTool('list_frames', {});
+      const frames = (framesRes.structured?.data?.frames ?? []) as Array<{
+        frameIdx: number;
+        url: string;
+      }>;
+      const found = frames.find(
+        f => f.frameIdx !== 0 && f.url.endsWith('/oopif'),
+      );
+      if (found) {
+        oopifFrameIdx = found.frameIdx;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.ok(oopifFrameIdx !== undefined, 'cross-origin OOPIF must attach');
+
+    // Main frame ran both scripts exactly once and has zero Patchright route <script class=...> injections
+    const mainCheck = await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => ({ mainOnly: window.__mainOnly || 0, allFrames: window.__allFramesHook || 0, routeScripts: document.querySelectorAll("script[class]").length })',
+    });
+    assert.deepEqual(mainCheck.structured?.data?.value, {
+      mainOnly: 1,
+      allFrames: 1,
+      routeScripts: 0,
+    });
+
+    // Cross-origin OOPIF ran allFrames=true exactly once and did NOT receive allFrames=false
+    await callTool('select_frame', {frameIdx: oopifFrameIdx});
+    const oopifCheck = await callTool('evaluate_script', {
+      mainWorld: true,
+      function:
+        '() => ({ mainOnly: window.__mainOnly || 0, allFrames: window.__allFramesHook || 0, oopifScript: window.__oopifScript || 0 })',
+    });
+    assert.deepEqual(oopifCheck.structured?.data?.value, {
+      mainOnly: 0,
+      allFrames: 1,
+      oopifScript: 42,
+    });
+
+    // Cleanup via remove_init_script(all=true) stops execution in both main frame and OOPIF
+    await callTool('select_frame', {frameIdx: 0});
+    const removedAll = await callTool('remove_init_script', {all: true});
+    assert.equal(removedAll.structured?.ok, true, removedAll.text);
+    assert.equal(removedAll.structured?.data?.remainingCount, 0);
+
+    await callTool('navigate_page', {url: `${baseUrl}/oopif-host`});
+    let oopifAfterIdx: number | undefined;
+    for (let i = 0; i < 30; i++) {
+      const framesAfter = await callTool('list_frames', {});
+      const found = (
+        (framesAfter.structured?.data?.frames ?? []) as Array<{
+          frameIdx: number;
+          url: string;
+        }>
+      ).find(f => f.frameIdx !== 0 && f.url.endsWith('/oopif'));
+      if (found) {
+        oopifAfterIdx = found.frameIdx;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.ok(oopifAfterIdx !== undefined);
+    await callTool('select_frame', {frameIdx: oopifAfterIdx});
+    const oopifCleared = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => window.__allFramesHook || 0',
+    });
+    assert.equal(oopifCleared.structured?.data?.value, 0);
+    await callTool('select_frame', {frameIdx: 0});
+  });
+
+  await test('click_element(selector) pierces Closed Shadow DOM inside same-origin child iframe', async () => {
+    await callTool('navigate_page', {url: `${baseUrl}/closed-shadow-host`});
+    let childFrameIdx: number | undefined;
+    for (let i = 0; i < 30; i++) {
+      const framesRes = await callTool('list_frames', {});
+      const child = (
+        (framesRes.structured?.data?.frames ?? []) as Array<{
+          frameIdx: number;
+          url: string;
+        }>
+      ).find(f => f.url.includes('/closed-shadow-frame'));
+      if (child) {
+        childFrameIdx = child.frameIdx;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.ok(
+      childFrameIdx !== undefined,
+      'same-origin child iframe must exist',
+    );
+
+    await callTool('select_frame', {frameIdx: childFrameIdx});
+    const clicked = await callTool('click_element', {
+      selector: 'input[type="checkbox"]',
+    });
+    assert.equal(clicked.structured?.ok, true, clicked.text);
+
+    const state = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => window.__frameClosedClick',
+    });
+    assert.deepEqual(state.structured?.data?.value, {
+      isTrusted: true,
+      checked: true,
+    });
+    await callTool('select_frame', {frameIdx: 0});
+  });
+
+  await test('get_network_request retains response body across instant form.submit() navigation', async () => {
+    await callTool('clear_network_requests', {});
+    await callTool('navigate_page', {url: `${baseUrl}/instant-nav`});
+
+    // Trigger fetch('/instant-nav-body').then(() => form.submit())
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => { window.__triggerInstantNav(); return true; }',
+    });
+
+    // Wait for post-navigation page to finish loading
+    let landed = false;
+    for (let i = 0; i < 40; i++) {
+      const check = await callTool('evaluate_script', {
+        mainWorld: true,
+        function: '() => location.pathname',
+      });
+      if (check.structured?.data?.value === '/instant-nav-after') {
+        landed = true;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.equal(landed, true, 'page must navigate to /instant-nav-after');
+
+    const listed = await callTool('list_network_requests', {
+      urlFilter: '/instant-nav-body',
+    });
+    const reqs = (listed.structured?.data?.requests ?? []) as Array<{
+      reqid: number;
+      url: string;
+    }>;
+    assert.ok(reqs.length >= 1, 'instant-nav-body request must be captured');
+
+    const targetReqid = reqs[reqs.length - 1].reqid;
+    const detail = await callTool('get_network_request', {
+      reqid: targetReqid,
+    });
+    assert.equal(detail.structured?.ok, true, detail.text);
+    const reqDetail = detail.structured?.data?.request as
+      | {responseBody?: string}
+      | undefined;
+    assert.match(reqDetail?.responseBody ?? '', /INSTANT_NAV_BODY_Z{20}/);
+    assert.match(detail.text, /INSTANT_NAV_BODY_Z{20}/);
+
+    // Also verify exact byte-for-byte export via save_network_request
+    const savedBodyPath = path.join(tmpOutDir, 'instant-nav-body.txt');
+    const saved = await callTool('save_network_request', {
+      reqid: targetReqid,
+      filePath: savedBodyPath,
+      part: 'responseBody',
+      confirmOverwrite: true,
+    });
+    assert.equal(saved.structured?.ok, true, saved.text);
+    const diskBody = await fs.readFile(savedBodyPath, 'utf8');
+    assert.equal(diskBody, 'INSTANT_NAV_BODY_' + 'Z'.repeat(4096));
   });
 });

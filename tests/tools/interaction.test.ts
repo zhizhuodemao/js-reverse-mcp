@@ -213,3 +213,113 @@ test('click_element marks timeout after click dispatch as non-retryable with unk
   assert.equal(error.retryable, false);
   assert.match(error.message, /Side effects may have already occurred/i);
 });
+
+test('click_element validates mutual exclusion between selector and (x, y) coordinates', async () => {
+  const schema = zod.object(clickElement.schema);
+
+  // Neither selector nor coordinates
+  await assert.rejects(
+    clickElement.handler({params: schema.parse({})}, noopRes, {} as never),
+    (error: unknown) =>
+      error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+  );
+
+  // Both selector and coordinates
+  await assert.rejects(
+    clickElement.handler(
+      {params: schema.parse({selector: '#btn', x: 10, y: 20})},
+      noopRes,
+      {} as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+  );
+
+  // Only x without y
+  await assert.rejects(
+    clickElement.handler(
+      {params: schema.parse({x: 10})},
+      noopRes,
+      {} as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+  );
+
+  // index with coordinates
+  await assert.rejects(
+    clickElement.handler(
+      {params: schema.parse({x: 10, y: 20, index: 0})},
+      noopRes,
+      {} as never,
+    ),
+    (error: unknown) =>
+      error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+  );
+});
+
+test('click_element coordinate mode rejects out-of-bounds coordinates and dispatches mouse click with modifiers cleanup', async () => {
+  const schema = zod.object(clickElement.schema);
+  const events: string[] = [];
+  let structured: Record<string, unknown> = {};
+
+  const makeCtx = (width: number, height: number) =>
+    ({
+      getSelectedPage: () => ({
+        evaluate: async () => ({width, height}),
+        keyboard: {
+          down: async (k: string) => {
+            events.push(`down:${k}`);
+          },
+          up: async (k: string) => {
+            events.push(`up:${k}`);
+          },
+        },
+        mouse: {
+          click: async (x: number, y: number, opts?: {button?: string}) => {
+            events.push(`click:${x},${y},${opts?.button ?? 'left'}`);
+          },
+        },
+      }),
+    }) as never;
+
+  // Out of bounds rejected before dispatch
+  await assert.rejects(
+    clickElement.handler(
+      {params: schema.parse({x: 1200, y: 50})},
+      noopRes,
+      makeCtx(800, 600),
+    ),
+    (error: unknown) =>
+      error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
+  );
+  assert.deepEqual(events, []);
+
+  // In bounds dispatches click and releases modifiers in reverse order
+  await clickElement.handler(
+    {
+      params: schema.parse({
+        x: 120,
+        y: 240,
+        button: 'right',
+        modifiers: ['Shift', 'Alt'],
+      }),
+    },
+    {
+      appendResponseLine: () => undefined,
+      setStructuredContent: (val: Record<string, unknown>) => {
+        structured = val;
+      },
+    } as never,
+    makeCtx(800, 600),
+  );
+
+  assert.deepEqual(events, [
+    'down:Shift',
+    'down:Alt',
+    'click:120,240,right',
+    'up:Alt',
+    'up:Shift',
+  ]);
+  assert.deepEqual(structured, {action: 'click', x: 120, y: 240});
+});

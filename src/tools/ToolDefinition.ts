@@ -126,6 +126,7 @@ export interface InitScriptEntry {
   id: string;
   name?: string;
   source: string;
+  allFrames: boolean;
   createdAt: number;
 }
 
@@ -180,7 +181,11 @@ export type Context = Readonly<{
   runManagedNavigation<T>(action: () => Promise<T>): Promise<T>;
   stopPageLoading(page: Page): Promise<void>;
   terminateExecution(): Promise<void>;
-  addInitScript(source: string, name?: string): Promise<InitScriptEntry>;
+  addInitScript(
+    source: string,
+    name?: string,
+    allFrames?: boolean,
+  ): Promise<InitScriptEntry>;
   listInitScripts(): InitScriptEntry[];
   removeInitScript(id: string): Promise<void>;
   clearInitScripts(): Promise<{removedIds: string[]; failedIds: string[]}>;

@@ -80,7 +80,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@zhizhuodemao/patchright": "1.61.1-mcp.2",
+    "@zhizhuodemao/patchright": "1.61.1-mcp.3",
     "core-js": "3.47.0",
     "debug": "4.4.3",
     "devtools-protocol": "^0.0.1425554",

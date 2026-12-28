@@ -17,6 +17,15 @@ import {
 
 const MODIFIERS = ['Alt', 'Control', 'ControlOrMeta', 'Meta', 'Shift'] as const;
 
+type ClickModifier = (typeof MODIFIERS)[number];
+
+function resolveModifierKey(modifier: ClickModifier): string {
+  if (modifier === 'ControlOrMeta') {
+    return process.platform === 'darwin' ? 'Meta' : 'Control';
+  }
+  return modifier;
+}
+
 const ELEMENT_METADATA_SCHEMA = zod.object({
   tagName: zod.string(),
   id: zod.string().nullable(),
@@ -185,12 +194,13 @@ async function withVerifiedVisibleElement(
 }
 
 /**
- * A deliberately small interaction primitive: one verified element, one click.
+ * A deliberately small interaction primitive: one verified element or one
+ * top-level viewport coordinate, one real CDP click.
  */
 export const clickElement = defineTool({
   name: 'click_element',
   description:
-    'Dispatches one real CDP mouse click on a single visible element in the selected frame. Fails with CONFLICT if selector matches multiple elements and index is omitted, or PRECONDITION_FAILED if the matched element is not visible.',
+    'Dispatches one real CDP mouse click (isTrusted=true). Pass selector to click a single visible element in the selected frame (pierces open and closed shadow roots when selector starts inside the shadow tree; fails with CONFLICT on multiple matches without index or PRECONDITION_FAILED if not visible), OR pass both x and y (mutually exclusive with selector and index) to click top-level CSS viewport coordinates on the selected page (useful for canvas/WebGL or selector-less shadow hit layers; coordinates are always top-page CSS pixels even when an iframe is selected).',
   annotations: {
     title: 'Click Element',
     category: ToolCategory.NAVIGATION,
@@ -200,24 +210,43 @@ export const clickElement = defineTool({
   },
   outputSchema: createToolOutputSchema({
     action: zod.literal('click'),
-    selector: zod.string(),
-    index: zod.number().int(),
-    matchedCount: zod.number().int(),
-    element: ELEMENT_METADATA_SCHEMA,
+    selector: zod.string().optional(),
+    index: zod.number().int().optional(),
+    matchedCount: zod.number().int().optional(),
+    element: ELEMENT_METADATA_SCHEMA.optional(),
+    x: zod.number().optional(),
+    y: zod.number().optional(),
   }),
   schema: {
     selector: zod
       .string()
       .trim()
       .min(1)
-      .describe('CSS selector evaluated in the selected frame.'),
+      .optional()
+      .describe(
+        'CSS selector evaluated in the selected frame (pierces open/closed shadow roots when starting inside the shadow tree, without host ancestors). Mutually exclusive with x and y.',
+      ),
     index: zod
       .number()
       .int()
       .min(0)
       .optional()
       .describe(
-        'Zero-based match index. Required when selector matches more than one element.',
+        'Zero-based match index. Required when selector matches more than one element; invalid without selector.',
+      ),
+    x: zod
+      .number()
+      .finite()
+      .optional()
+      .describe(
+        'Top-level page CSS viewport X coordinate in pixels (must be paired with y; mutually exclusive with selector and index). Always relative to the selected page viewport, even if an iframe is selected.',
+      ),
+    y: zod
+      .number()
+      .finite()
+      .optional()
+      .describe(
+        'Top-level page CSS viewport Y coordinate in pixels (must be paired with x; mutually exclusive with selector and index). Always relative to the selected page viewport, even if an iframe is selected.',
       ),
     button: zod
       .enum(['left', 'middle', 'right'])
@@ -230,31 +259,143 @@ export const clickElement = defineTool({
     ...timeoutSchema,
   },
   handler: async (request, response, context) => {
-    const frame = context.getSelectedFrame();
-    const {index, matchedCount, metadata} = await withVerifiedVisibleElement(
-      frame,
-      request.params.selector,
-      request.params.index,
-      'click',
-      request.signal,
-      async element => {
-        await element.click({
-          button: request.params.button,
-          modifiers: request.params.modifiers,
-          timeout: request.params.timeout,
-        });
-      },
-    );
+    const {selector, index: explicitIndex, x, y, button, modifiers, timeout} =
+      request.params;
+    const hasSelector = selector !== undefined;
+    const hasX = x !== undefined;
+    const hasY = y !== undefined;
+    const hasCoords = hasX || hasY;
+
+    if (hasSelector && hasCoords) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'selector and (x, y) coordinates are mutually exclusive.',
+      );
+    }
+    if (!hasSelector && !hasCoords) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'Provide either selector or both x and y viewport coordinates.',
+      );
+    }
+    if (hasCoords && (!hasX || !hasY)) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        'Both x and y must be provided together for coordinate clicks.',
+      );
+    }
+    if (explicitIndex !== undefined && !hasSelector) {
+      throw new ToolError('INVALID_ARGUMENT', 'index requires selector.');
+    }
+
+    if (hasSelector) {
+      const frame = context.getSelectedFrame();
+      const {index, matchedCount, metadata} = await withVerifiedVisibleElement(
+        frame,
+        selector,
+        explicitIndex,
+        'click',
+        request.signal,
+        async element => {
+          await element.click({
+            button,
+            modifiers,
+            timeout,
+          });
+        },
+      );
+
+      response.appendResponseLine(
+        `Clicked ${metadata.tagName} matched by ${selector} at index ${index}.`,
+      );
+      response.setStructuredContent({
+        action: 'click',
+        selector,
+        index,
+        matchedCount,
+        element: metadata,
+      });
+      return;
+    }
+
+    // Coordinate mode: top-level selected page CSS viewport coordinates.
+    throwIfAbortedBeforeAction(request.signal, 'click');
+    const page = context.getSelectedPage();
+    let viewport: {width: number; height: number} | null = null;
+    if (typeof page.evaluate === 'function') {
+      viewport = await page
+        .evaluate(() => ({
+          width: window.innerWidth,
+          height: window.innerHeight,
+        }))
+        .catch(() => null);
+    }
+    if (!viewport && typeof page.viewportSize === 'function') {
+      viewport = page.viewportSize();
+    }
+    if (
+      viewport &&
+      (x! < 0 || y! < 0 || x! >= viewport.width || y! >= viewport.height)
+    ) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        `Coordinates (${x}, ${y}) are outside the selected page CSS viewport (${viewport.width}x${viewport.height}). Use take_screenshot viewport metadata to convert physical pixels to CSS pixels.`,
+      );
+    }
+    if (x! < 0 || y! < 0) {
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        `Coordinates (${x}, ${y}) must be non-negative CSS viewport pixels.`,
+      );
+    }
+
+    throwIfAbortedBeforeAction(request.signal, 'click');
+    const heldModifiers: string[] = [];
+    let dispatched = false;
+    try {
+      if (modifiers && modifiers.length > 0) {
+        for (const mod of modifiers) {
+          const key = resolveModifierKey(mod);
+          await page.keyboard.down(key);
+          heldModifiers.push(key);
+        }
+      }
+      throwIfAbortedBeforeAction(request.signal, 'click');
+      dispatched = true;
+      await page.mouse.click(x!, y!, {button});
+    } catch (error) {
+      if (error instanceof ToolError) {
+        throw error;
+      }
+      if (
+        error instanceof Error &&
+        /timed?\s*out|timeout/i.test(error.message)
+      ) {
+        throw error;
+      }
+      if (request.signal?.aborted) {
+        throw error;
+      }
+      throw new ToolError(
+        'CONFLICT',
+        dispatched
+          ? 'Coordinate click may have partially dispatched before failing; inspect page state before retrying.'
+          : 'Failed to prepare coordinate click.',
+        {cause: error, retryable: !dispatched},
+      );
+    } finally {
+      for (let i = heldModifiers.length - 1; i >= 0; i--) {
+        await page.keyboard.up(heldModifiers[i]).catch(() => undefined);
+      }
+    }
 
     response.appendResponseLine(
-      `Clicked ${metadata.tagName} matched by ${request.params.selector} at index ${index}.`,
+      `Clicked top-level page CSS viewport coordinates (${x}, ${y}) with ${button} button.`,
     );
     response.setStructuredContent({
       action: 'click',
-      selector: request.params.selector,
-      index,
-      matchedCount,
-      element: metadata,
+      x: x!,
+      y: y!,
     });
   },
 });
@@ -287,7 +428,9 @@ export const fillElement = defineTool({
       .string()
       .trim()
       .min(1)
-      .describe('CSS selector evaluated in the selected frame.'),
+      .describe(
+        'CSS selector evaluated in the selected frame (pierces open/closed shadow roots when starting inside the shadow tree, without host ancestors).',
+      ),
     value: zod
       .string()
       .describe(
@@ -471,7 +614,7 @@ export const pressKey = defineTool({
       .min(1)
       .optional()
       .describe(
-        'Optional CSS selector in the selected frame to verify and focus before pressing key.',
+        'Optional CSS selector in the selected frame to verify and focus before pressing key (pierces open/closed shadow roots when starting inside the shadow tree, without host ancestors).',
       ),
     index: zod
       .number()

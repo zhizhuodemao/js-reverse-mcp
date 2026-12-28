@@ -62,19 +62,21 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 ### `click_element`
 
-**Description:** Dispatches one real CDP mouse click on a single visible element in the selected frame. Fails with CONFLICT if selector matches multiple elements and index is omitted, or PRECONDITION_FAILED if the matched element is not visible.
+**Description:** Dispatches one real CDP mouse click (isTrusted=true). Pass selector to click a single visible element in the selected frame (pierces open and closed shadow roots when selector starts inside the shadow tree; fails with CONFLICT on multiple matches without index or PRECONDITION_FAILED if not visible), OR pass both x and y (mutually exclusive with selector and index) to click top-level CSS viewport coordinates on the selected page (useful for canvas/WebGL or selector-less shadow hit layers; coordinates are always top-page CSS pixels even when an iframe is selected).
 
 **Result fields** · `readOnlyHint=false`
 
-`action`, `selector`, `index`, `matchedCount`, `element`
+`action`, `selector`?, `index`?, `matchedCount`?, `element`?, `x`?, `y`?
 
 **Parameters:**
 
 - **button** (enum: "left", "middle", "right") _(optional)_: Mouse button (default: "left").
-- **index** (integer) _(optional)_: Zero-based match index. Required when selector matches more than one element.
+- **index** (integer) _(optional)_: Zero-based match index. Required when selector matches more than one element; invalid without selector.
 - **modifiers** (array of "Alt", "Control", "ControlOrMeta", "Meta", "Shift") _(optional)_: Optional keyboard modifiers held during the click.
-- **selector** (string) **(required)**: CSS selector evaluated in the selected frame.
+- **selector** (string) _(optional)_: CSS selector evaluated in the selected frame (pierces open/closed shadow roots when starting inside the shadow tree, without host ancestors). Mutually exclusive with x and y.
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
+- **x** (number) _(optional)_: Top-level page CSS viewport X coordinate in pixels (must be paired with y; mutually exclusive with selector and index). Always relative to the selected page viewport, even if an iframe is selected.
+- **y** (number) _(optional)_: Top-level page CSS viewport Y coordinate in pixels (must be paired with x; mutually exclusive with selector and index). Always relative to the selected page viewport, even if an iframe is selected.
 
 ---
 
@@ -90,7 +92,7 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 - **clear** (boolean) _(optional)_: Replace existing value when true (default); append keystrokes when false.
 - **index** (integer) _(optional)_: Zero-based match index. Required when selector matches more than one element.
-- **selector** (string) **(required)**: CSS selector evaluated in the selected frame.
+- **selector** (string) **(required)**: CSS selector evaluated in the selected frame (pierces open/closed shadow roots when starting inside the shadow tree, without host ancestors).
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 - **value** (string) **(required)**: Text to input. Empty string is valid only when clear=true (clears the field).
 
@@ -156,7 +158,7 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 - **index** (integer) _(optional)_: Zero-based match index for selector. Invalid unless selector is provided.
 - **key** (string) **(required)**: Key or shortcut chord (e.g. "Enter", "Escape", "Tab", "Backspace", "ArrowDown", "Control+A").
-- **selector** (string) _(optional)_: Optional CSS selector in the selected frame to verify and focus before pressing key.
+- **selector** (string) _(optional)_: Optional CSS selector in the selected frame to verify and focus before pressing key (pierces open/closed shadow roots when starting inside the shadow tree, without host ancestors).
 - **timeout** (integer) _(optional)_: Maximum wait time in milliseconds. If set to 0, the default timeout will be used.
 
 ---
@@ -399,11 +401,11 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 ### `take_screenshot`
 
-**Description:** Captures a PNG or JPEG screenshot of the selected page viewport (or full scrollable document with fullPage=true). Attaches images under 2 MB inline; larger captures without filePath are written to a temporary file. Writing to filePath enforces --allowedRoots and requires confirmOverwrite=true for existing files.
+**Description:** Captures a PNG or JPEG screenshot of the selected page viewport (or full scrollable document with fullPage=true) and reports CSS viewport dimensions with devicePixelRatio so physical screenshot pixels can be converted to 1x CSS coordinates for [`click_element`](#click_element)(x, y). Attaches images under 2 MB inline; larger captures without filePath are written to a temporary file. Writing to filePath enforces --allowedRoots and requires confirmOverwrite=true for existing files.
 
 **Result fields** · `readOnlyHint=false`
 
-`format`, `fullPage`, `byteLength`, `filename`?, `attached`?
+`format`, `fullPage`, `byteLength`, `viewport`?, `filename`?, `attached`?
 
 **Parameters:**
 
@@ -419,14 +421,15 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 ### `add_init_script`
 
-**Description:** Registers a JavaScript snippet via CDP Page.addScriptToEvaluateOnNewDocument to run in the main world before any document scripts on future navigations or reloads of the selected page. Not retroactive to the currently loaded document and scoped to the selected page only.
+**Description:** Registers a JavaScript snippet via CDP Page.addScriptToEvaluateOnNewDocument to run in the main world before any document scripts on future navigations or reloads of the selected page. Defaults to allFrames=false (main page session only, avoiding cross-origin iframe pollution); set allFrames=true to also inject at document_start into all current and future cross-origin OOPIFs without Fetch/HTML route rewriting. Not retroactive to the currently loaded document.
 
 **Result fields** · `readOnlyHint=false`
 
-`id`, `name`, `charLength`, `activeCount`
+`id`, `name`, `allFrames`, `charLength`, `activeCount`
 
 **Parameters:**
 
+- **allFrames** (boolean) _(optional)_: Set true to also inject at document_start into all current and future cross-origin OOPIFs via pure CDP (no HTML/CSP rewriting). Defaults to false (main page session only).
 - **name** (string) _(optional)_: Optional label shown in [`list_init_scripts`](#list_init_scripts).
 - **source** (string) **(required)**: JavaScript source executed before document scripts on future navigations/reloads of the selected page.
 

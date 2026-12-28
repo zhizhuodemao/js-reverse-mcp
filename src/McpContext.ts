@@ -55,6 +55,14 @@ function getExtensionFromMimeType(mimeType: string) {
   throw new Error(`No mapping for Mime type ${mimeType}.`);
 }
 
+type InitScriptRecord =
+  | {entry: InitScriptEntry; cdpIdentifier: string; disposable?: undefined}
+  | {
+      entry: InitScriptEntry;
+      cdpIdentifier?: undefined;
+      disposable: {dispose(): Promise<void>};
+    };
+
 export class McpContext implements Context {
   browserContext: BrowserContext;
   sessionProvider: CdpSessionProvider;
@@ -71,10 +79,7 @@ export class McpContext implements Context {
     Page,
     Map<number, {version: number; summary: TrafficSummary}>
   >();
-  #initScripts = new WeakMap<
-    Page,
-    Map<string, {entry: InitScriptEntry; cdpIdentifier: string}>
-  >();
+  #initScripts = new WeakMap<Page, Map<string, InitScriptRecord>>();
   #blockedUrls = new WeakMap<Page, string[]>();
   #deviceEmulation = new WeakMap<Page, DeviceEmulationState>();
 
@@ -315,22 +320,40 @@ export class McpContext implements Context {
     await session.send('Runtime.terminateExecution');
   }
 
-  async addInitScript(source: string, name?: string): Promise<InitScriptEntry> {
+  async addInitScript(
+    source: string,
+    name?: string,
+    allFrames = false,
+  ): Promise<InitScriptEntry> {
     const page = this.getSelectedPage();
-    const session = await this.sessionProvider.getSession(page);
-    // Chromium only runs Page.addScriptToEvaluateOnNewDocument hooks on
-    // sessions where the Page domain is enabled.
-    await session.send('Page.enable');
-    const result = (await session.send(
-      'Page.addScriptToEvaluateOnNewDocument',
-      {
-        source,
-      },
-    )) as {identifier: string};
+    let recordWithoutEntry:
+      | {cdpIdentifier: string; disposable?: undefined}
+      | {cdpIdentifier?: undefined; disposable: {dispose(): Promise<void>}};
+
+    if (allFrames) {
+      // Pure-CDP cross-frame/OOPIF injection (bypasses Patchright's
+      // Fetch-based installInjectRoute HTML/CSP rewriting).
+      const disposable = await page.addCdpInitScript(source);
+      recordWithoutEntry = {disposable};
+    } else {
+      const session = await this.sessionProvider.getSession(page);
+      // Chromium only runs Page.addScriptToEvaluateOnNewDocument hooks on
+      // sessions where the Page domain is enabled.
+      await session.send('Page.enable');
+      const result = (await session.send(
+        'Page.addScriptToEvaluateOnNewDocument',
+        {
+          source,
+        },
+      )) as {identifier: string};
+      recordWithoutEntry = {cdpIdentifier: result.identifier};
+    }
+
     const entry: InitScriptEntry = {
       id: String(nextInitScriptId()),
       ...(name ? {name} : {}),
       source,
+      allFrames,
       createdAt: Date.now(),
     };
     let pageScripts = this.#initScripts.get(page);
@@ -338,7 +361,7 @@ export class McpContext implements Context {
       pageScripts = new Map();
       this.#initScripts.set(page, pageScripts);
     }
-    pageScripts.set(entry.id, {entry, cdpIdentifier: result.identifier});
+    pageScripts.set(entry.id, {entry, ...recordWithoutEntry});
     return entry;
   }
 
@@ -360,10 +383,14 @@ export class McpContext implements Context {
         `Init script "${id}" was not found on the selected page.`,
       );
     }
-    const session = await this.sessionProvider.getSession(page);
-    await session.send('Page.removeScriptToEvaluateOnNewDocument', {
-      identifier: record.cdpIdentifier,
-    });
+    if (record.disposable) {
+      await record.disposable.dispose();
+    } else {
+      const session = await this.sessionProvider.getSession(page);
+      await session.send('Page.removeScriptToEvaluateOnNewDocument', {
+        identifier: record.cdpIdentifier,
+      });
+    }
     pageScripts.delete(id);
   }
 
@@ -376,14 +403,21 @@ export class McpContext implements Context {
     if (!pageScripts || pageScripts.size === 0) {
       return {removedIds: [], failedIds: []};
     }
-    const session = await this.sessionProvider.getSession(page);
+    let session:
+      | Awaited<ReturnType<CdpSessionProvider['getSession']>>
+      | undefined;
     const removedIds: string[] = [];
     const failedIds: string[] = [];
     for (const [id, record] of pageScripts) {
       try {
-        await session.send('Page.removeScriptToEvaluateOnNewDocument', {
-          identifier: record.cdpIdentifier,
-        });
+        if (record.disposable) {
+          await record.disposable.dispose();
+        } else {
+          session ??= await this.sessionProvider.getSession(page);
+          await session.send('Page.removeScriptToEvaluateOnNewDocument', {
+            identifier: record.cdpIdentifier,
+          });
+        }
         pageScripts.delete(id);
         removedIds.push(id);
       } catch {

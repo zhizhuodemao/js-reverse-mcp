@@ -475,12 +475,17 @@ function withCaptureTimeout<T>(promise: Promise<T>): Promise<T> {
 
 /**
  * Eagerly fetch and cache a response body while the producing loader is still
- * alive (called from `requestfinished`). After a navigation the browser evicts
- * the body and a later `body()` call would fail; the cache lets inspect/export
- * still return it. Fire-and-forget: the Promise is stored on the request so
+ * alive. Called at `response` time (with the HTTPResponse already in hand,
+ * eliminating extra client<->server RPC round-trips so `resp.body()` hooks
+ * Patchright's server-side `_finishedPromise` before instant navigations can
+ * destroy the renderer buffer), and idempotently from `requestfinished` as a
+ * fallback. Fire-and-forget: the Promise is stored on the request so
  * concurrent readers await the same capture.
  */
-function captureResponseBody(req: HTTPRequest): void {
+function captureResponseBody(
+  req: HTTPRequest,
+  knownResponse?: HTTPResponse,
+): void {
   const request = req as RequestWithNetworkMetadata;
   if (request[responseBodyCacheSymbol]) {
     return;
@@ -503,7 +508,7 @@ function captureResponseBody(req: HTTPRequest): void {
           reason: 'response body cache generation was invalidated',
         };
       }
-      const resp = await req.response();
+      const resp = knownResponse ?? (await req.response());
       if (!resp) {
         return {ok: false, error: 'No response available'};
       }
@@ -516,7 +521,24 @@ function captureResponseBody(req: HTTPRequest): void {
           reason: 'response body cache generation was invalidated',
         };
       }
-      const declared = Number(resp.headers()['content-length'] ?? 0);
+      if (typeof resp.status === 'function') {
+        const status = resp.status();
+        if (status >= 300 && status <= 399) {
+          return {
+            ok: 'skipped',
+            reason: `redirect status ${status} has no response body`,
+          };
+        }
+      }
+      const headers = resp.headers();
+      const contentType = (headers['content-type'] ?? '').toLowerCase();
+      if (contentType.includes('text/event-stream')) {
+        return {
+          ok: 'skipped',
+          reason: 'streaming content-type text/event-stream',
+        };
+      }
+      const declared = Number(headers['content-length'] ?? 0);
       if (declared > MAX_CACHED_BODY_BYTES) {
         return {
           ok: 'skipped',
@@ -641,10 +663,20 @@ export class NetworkCollector extends PageCollector<HTTPRequest> {
           },
         } as ListenerMap;
       });
-    // Always capture the response body at requestfinished — before a navigation
-    // can evict it — regardless of which listeners variant is supplied.
+    // Eagerly capture the response body as soon as response headers arrive
+    // (before instant navigations can destroy the renderer buffer), keeping
+    // requestfinished as an idempotent fallback.
     super(context, collect => {
       const map = baseListeners(collect);
+      const existingResponse = map.response;
+      map.response = resp => {
+        try {
+          captureResponseBody(resp.request(), resp);
+        } catch {
+          // Best-effort: fallback to requestfinished if resp.request() fails.
+        }
+        existingResponse?.(resp);
+      };
       const existingFinished = map.requestfinished;
       map.requestfinished = req => {
         captureResponseBody(req);

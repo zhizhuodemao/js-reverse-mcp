@@ -834,3 +834,109 @@ test('reqids are monotonic across pages and clears while getById stays page-scop
     `Expected monotonic reqid after clear (${idA2} > ${idB1})`,
   );
 });
+
+test('response event captures body eagerly without waiting for requestfinished or calling req.response()', async () => {
+  const collector = createCollector();
+  const {page} = createFakePage();
+  await collector.addPage(page);
+  const emit = (event: string, arg: unknown) =>
+    (page as unknown as {emit(e: string, a: unknown): void}).emit(event, arg);
+
+  let reqResponseCalls = 0;
+  let bodyCalls = 0;
+  const payload = Buffer.from('instant-nav-payload');
+  const frame = {page: () => page};
+  const req = {
+    url: () => 'https://x/fo',
+    method: () => 'POST',
+    isNavigationRequest: () => false,
+    frame: () => frame,
+    response: async () => {
+      reqResponseCalls++;
+      return null;
+    },
+  } as unknown as HTTPRequest;
+
+  const resp = {
+    request: () => req,
+    status: () => 200,
+    headers: () => ({'content-length': String(payload.length)}),
+    body: async () => {
+      bodyCalls++;
+      return payload;
+    },
+  };
+
+  emit('request', req);
+  emit('response', resp);
+  // Subsequent requestfinished must dedupe onto the same cached promise.
+  emit('requestfinished', req);
+
+  const cached = await (
+    req as unknown as {
+      [responseBodyCacheSymbol]: Promise<{ok: unknown; buffer?: Buffer}>;
+    }
+  )[responseBodyCacheSymbol];
+
+  assert.equal(cached.ok, true);
+  assert.deepEqual(cached.buffer, payload);
+  assert.equal(reqResponseCalls, 0, 'should not perform extra req.response() RPC');
+  assert.equal(bodyCalls, 1, 'should invoke resp.body() exactly once');
+});
+
+test('response event skips text/event-stream and 3xx redirect responses cleanly', async () => {
+  const collector = createCollector();
+  const {page} = createFakePage();
+  await collector.addPage(page);
+  const emit = (event: string, arg: unknown) =>
+    (page as unknown as {emit(e: string, a: unknown): void}).emit(event, arg);
+
+  let bodyCalls = 0;
+  const frame = {page: () => page};
+  const makePair = (url: string, status: number, headers: Record<string, string>) => {
+    const req = {
+      url: () => url,
+      method: () => 'GET',
+      isNavigationRequest: () => false,
+      frame: () => frame,
+      response: async () => null,
+    } as unknown as HTTPRequest;
+    const resp = {
+      request: () => req,
+      status: () => status,
+      headers: () => headers,
+      body: async () => {
+        bodyCalls++;
+        return Buffer.from('should-not-read');
+      },
+    };
+    return {req, resp};
+  };
+
+  const sse = makePair('https://x/events', 200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+  });
+  const redir = makePair('https://x/redir', 302, {location: 'https://x/next'});
+
+  emit('request', sse.req);
+  emit('response', sse.resp);
+  emit('request', redir.req);
+  emit('response', redir.resp);
+
+  const sseCached = await (
+    sse.req as unknown as {
+      [responseBodyCacheSymbol]: Promise<{ok: unknown; reason?: string}>;
+    }
+  )[responseBodyCacheSymbol];
+  const redirCached = await (
+    redir.req as unknown as {
+      [responseBodyCacheSymbol]: Promise<{ok: unknown; reason?: string}>;
+    }
+  )[responseBodyCacheSymbol];
+
+  assert.equal(sseCached.ok, 'skipped');
+  assert.match(sseCached.reason ?? '', /text\/event-stream/);
+  assert.equal(redirCached.ok, 'skipped');
+  assert.match(redirCached.reason ?? '', /redirect status 302/);
+  assert.equal(bodyCalls, 0);
+});

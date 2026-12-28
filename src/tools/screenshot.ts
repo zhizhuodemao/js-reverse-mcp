@@ -13,7 +13,7 @@ import {createToolOutputSchema, defineTool} from './ToolDefinition.js';
 export const screenshot = defineTool({
   name: 'take_screenshot',
   description:
-    'Captures a PNG or JPEG screenshot of the selected page viewport (or full scrollable document with fullPage=true). Attaches images under 2 MB inline; larger captures without filePath are written to a temporary file. Writing to filePath enforces --allowedRoots and requires confirmOverwrite=true for existing files.',
+    'Captures a PNG or JPEG screenshot of the selected page viewport (or full scrollable document with fullPage=true) and reports CSS viewport dimensions with devicePixelRatio so physical screenshot pixels can be converted to 1x CSS coordinates for click_element(x, y). Attaches images under 2 MB inline; larger captures without filePath are written to a temporary file. Writing to filePath enforces --allowedRoots and requires confirmOverwrite=true for existing files.',
   annotations: {
     title: 'Take Screenshot',
     category: ToolCategory.DEBUGGING,
@@ -24,6 +24,13 @@ export const screenshot = defineTool({
     format: zod.enum(['png', 'jpeg']),
     fullPage: zod.boolean(),
     byteLength: zod.number().int(),
+    viewport: zod
+      .object({
+        width: zod.number().int(),
+        height: zod.number().int(),
+        devicePixelRatio: zod.number(),
+      })
+      .optional(),
     filename: zod.string().optional(),
     attached: zod.boolean().optional(),
   }),
@@ -87,6 +94,27 @@ export const screenshot = defineTool({
       quality,
     });
 
+    let viewport:
+      | {width: number; height: number; devicePixelRatio: number}
+      | undefined;
+    if (typeof page.evaluate === 'function') {
+      const measured = await page
+        .evaluate(() => ({
+          width: Math.round(window.innerWidth),
+          height: Math.round(window.innerHeight),
+          devicePixelRatio: window.devicePixelRatio,
+        }))
+        .catch(() => undefined);
+      if (
+        measured &&
+        Number.isFinite(measured.width) &&
+        Number.isFinite(measured.height) &&
+        Number.isFinite(measured.devicePixelRatio)
+      ) {
+        viewport = measured;
+      }
+    }
+
     if (request.params.fullPage) {
       response.appendResponseLine(
         'Took a screenshot of the full current page.',
@@ -94,6 +122,11 @@ export const screenshot = defineTool({
     } else {
       response.appendResponseLine(
         "Took a screenshot of the current page's viewport.",
+      );
+    }
+    if (viewport) {
+      response.appendResponseLine(
+        `CSS viewport: ${viewport.width}x${viewport.height} (devicePixelRatio=${viewport.devicePixelRatio}).`,
       );
     }
 
@@ -106,6 +139,7 @@ export const screenshot = defineTool({
         format,
         fullPage: request.params.fullPage ?? false,
         byteLength: screenshot.length,
+        ...(viewport ? {viewport} : {}),
         filename: file.filename,
       });
     } else if (screenshot.length >= 2_000_000) {
@@ -118,6 +152,7 @@ export const screenshot = defineTool({
         format,
         fullPage: request.params.fullPage ?? false,
         byteLength: screenshot.length,
+        ...(viewport ? {viewport} : {}),
         filename,
       });
     } else {
@@ -129,6 +164,7 @@ export const screenshot = defineTool({
         format,
         fullPage: request.params.fullPage ?? false,
         byteLength: screenshot.length,
+        ...(viewport ? {viewport} : {}),
         attached: true,
       });
     }
