@@ -259,8 +259,15 @@ export const clickElement = defineTool({
     ...timeoutSchema,
   },
   handler: async (request, response, context) => {
-    const {selector, index: explicitIndex, x, y, button, modifiers, timeout} =
-      request.params;
+    const {
+      selector,
+      index: explicitIndex,
+      x,
+      y,
+      button,
+      modifiers,
+      timeout,
+    } = request.params;
     const hasSelector = selector !== undefined;
     const hasX = x !== undefined;
     const hasY = y !== undefined;

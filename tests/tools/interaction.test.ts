@@ -237,11 +237,7 @@ test('click_element validates mutual exclusion between selector and (x, y) coord
 
   // Only x without y
   await assert.rejects(
-    clickElement.handler(
-      {params: schema.parse({x: 10})},
-      noopRes,
-      {} as never,
-    ),
+    clickElement.handler({params: schema.parse({x: 10})}, noopRes, {} as never),
     (error: unknown) =>
       error instanceof ToolError && error.code === 'INVALID_ARGUMENT',
   );

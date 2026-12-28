@@ -880,7 +880,11 @@ test('response event captures body eagerly without waiting for requestfinished o
 
   assert.equal(cached.ok, true);
   assert.deepEqual(cached.buffer, payload);
-  assert.equal(reqResponseCalls, 0, 'should not perform extra req.response() RPC');
+  assert.equal(
+    reqResponseCalls,
+    0,
+    'should not perform extra req.response() RPC',
+  );
   assert.equal(bodyCalls, 1, 'should invoke resp.body() exactly once');
 });
 
@@ -893,7 +897,11 @@ test('response event skips text/event-stream and 3xx redirect responses cleanly'
 
   let bodyCalls = 0;
   const frame = {page: () => page};
-  const makePair = (url: string, status: number, headers: Record<string, string>) => {
+  const makePair = (
+    url: string,
+    status: number,
+    headers: Record<string, string>,
+  ) => {
     const req = {
       url: () => url,
       method: () => 'GET',
