@@ -34,7 +34,14 @@ import {
   saveNetworkRequest,
   setBlockedUrls,
 } from './network.js';
-import {listPages, navigatePage, newPage, selectPage} from './pages.js';
+import {
+  closeBrowser,
+  closePage,
+  listPages,
+  navigatePage,
+  newPage,
+  selectPage,
+} from './pages.js';
 import {screenshot} from './screenshot.js';
 import {evaluateScript} from './script.js';
 import {clearSiteData, listCookies} from './siteData.js';
@@ -71,6 +78,8 @@ export const ALL_TOOLS: readonly ToolDefinition[] = createToolRegistry([
   selectPage,
   newPage,
   navigatePage,
+  closePage,
+  closeBrowser,
   listFrames,
   selectFrame,
   clickElement,

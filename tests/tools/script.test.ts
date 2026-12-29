@@ -403,3 +403,73 @@ test('evaluate_script discards late results after cancellation before writing ou
   );
   assert.equal(writes, 0);
 });
+
+test('evaluate_script returns early with paused status and skips outputFile when a breakpoint hits mid-evaluation', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-script-paused-'));
+  const outputPath = path.join(root, 'should-not-write.json');
+  const lines: string[] = [];
+  let structured: Record<string, unknown> = {};
+  let paused = false;
+  let pauseListener: (() => void) | undefined;
+  const evalDeferred = Promise.withResolvers<string>();
+  let saveCalls = 0;
+
+  try {
+    const call = evaluateScript.handler(
+      {
+        params: {
+          function:
+            'async () => { hitBreakpoint(); await new Promise(r => setTimeout(r, 5000)); return 1; }',
+          mainWorld: true,
+          outputFile: outputPath,
+          confirmOverwrite: false,
+        },
+      },
+      {
+        appendResponseLine(value: string) {
+          lines.push(value);
+        },
+        setStructuredContent(value: Record<string, unknown>) {
+          structured = value;
+        },
+      } as never,
+      {
+        debuggerContext: {
+          isEnabled: () => true,
+          isPaused: () => paused,
+          onPaused: (listener: () => void) => {
+            pauseListener = listener;
+            return () => {
+              pauseListener = undefined;
+            };
+          },
+        },
+        terminateExecution: async () => undefined,
+        getSelectedFrame: () => ({
+          evaluate: () => evalDeferred.promise,
+        }),
+        saveFile: async () => {
+          saveCalls++;
+          return {filename: outputPath};
+        },
+      } as never,
+    );
+
+    await new Promise(resolve => setTimeout(resolve, 0));
+    paused = true;
+    pauseListener?.();
+    await call;
+
+    assert.deepEqual(structured, {resultType: 'paused', paused: true});
+    assert.match(lines.join('\n'), /paused at a breakpoint/);
+    assert.match(lines.join('\n'), /outputFile was not written/);
+    assert.equal(saveCalls, 0);
+
+    // Late resolution or rejection after resume/close must not write files or crash.
+    evalDeferred.reject(new Error('Target closed'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(saveCalls, 0);
+  } finally {
+    await fs.rm(root, {recursive: true, force: true});
+  }
+});

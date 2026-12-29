@@ -7,6 +7,10 @@
 import type {ElementHandle, Frame} from '../third_party/index.js';
 import {zod} from '../third_party/index.js';
 import {ToolError} from '../ToolError.js';
+import {
+  type PauseStateReader,
+  waitForActionOrPause,
+} from '../utils/pauseAware.js';
 
 import {ToolCategory} from './categories.js';
 import {
@@ -110,7 +114,13 @@ async function withVerifiedVisibleElement(
   actionLabel: string,
   signal: AbortSignal | undefined,
   act: (element: ElementHandle<Node>) => Promise<void>,
-): Promise<{index: number; matchedCount: number; metadata: ElementMetadata}> {
+  debugger_?: PauseStateReader,
+): Promise<{
+  index: number;
+  matchedCount: number;
+  metadata: ElementMetadata;
+  paused: boolean;
+}> {
   throwIfAbortedBeforeAction(signal, actionLabel);
   const matches = frame.locator(`css=${selector}`);
   // Resolve one snapshot of handles. Counting and then acting through a
@@ -169,8 +179,14 @@ async function withVerifiedVisibleElement(
 
     // Keep the exact verified node pinned; an ElementHandle fails if the node
     // detaches instead of silently resolving a replacement element.
-    await act(element);
-    return {index, matchedCount: count, metadata};
+    const outcome = await waitForActionOrPause(act(element), debugger_);
+    if (outcome.status === 'paused') {
+      return {index, matchedCount: count, metadata, paused: true};
+    }
+    if (outcome.status === 'error') {
+      throw outcome.error;
+    }
+    return {index, matchedCount: count, metadata, paused: false};
   } catch (error) {
     if (error instanceof ToolError) {
       throw error;
@@ -189,7 +205,13 @@ async function withVerifiedVisibleElement(
       {cause: error, retryable: !dispatched},
     );
   } finally {
-    await Promise.allSettled(elements.map(element => element.dispose()));
+    if (debugger_?.isEnabled() && debugger_.isPaused()) {
+      void Promise.allSettled(
+        elements.map(element => element.dispose().catch(() => undefined)),
+      );
+    } else {
+      await Promise.allSettled(elements.map(element => element.dispose()));
+    }
   }
 }
 
@@ -216,6 +238,7 @@ export const clickElement = defineTool({
     element: ELEMENT_METADATA_SCHEMA.optional(),
     x: zod.number().optional(),
     y: zod.number().optional(),
+    paused: zod.boolean().optional(),
   }),
   schema: {
     selector: zod
@@ -297,23 +320,27 @@ export const clickElement = defineTool({
 
     if (hasSelector) {
       const frame = context.getSelectedFrame();
-      const {index, matchedCount, metadata} = await withVerifiedVisibleElement(
-        frame,
-        selector,
-        explicitIndex,
-        'click',
-        request.signal,
-        async element => {
-          await element.click({
-            button,
-            modifiers,
-            timeout,
-          });
-        },
-      );
+      const {index, matchedCount, metadata, paused} =
+        await withVerifiedVisibleElement(
+          frame,
+          selector,
+          explicitIndex,
+          'click',
+          request.signal,
+          async element => {
+            await element.click({
+              button,
+              modifiers,
+              timeout,
+            });
+          },
+          context.debuggerContext,
+        );
 
       response.appendResponseLine(
-        `Clicked ${metadata.tagName} matched by ${selector} at index ${index}.`,
+        paused
+          ? `Click on ${metadata.tagName} matched by ${selector} at index ${index} paused execution at a breakpoint.`
+          : `Clicked ${metadata.tagName} matched by ${selector} at index ${index}.`,
       );
       response.setStructuredContent({
         action: 'click',
@@ -321,6 +348,7 @@ export const clickElement = defineTool({
         index,
         matchedCount,
         element: metadata,
+        ...(paused ? {paused: true} : {}),
       });
       return;
     }
@@ -359,6 +387,7 @@ export const clickElement = defineTool({
     throwIfAbortedBeforeAction(request.signal, 'click');
     const heldModifiers: string[] = [];
     let dispatched = false;
+    let paused = false;
     try {
       if (modifiers && modifiers.length > 0) {
         for (const mod of modifiers) {
@@ -369,7 +398,15 @@ export const clickElement = defineTool({
       }
       throwIfAbortedBeforeAction(request.signal, 'click');
       dispatched = true;
-      await page.mouse.click(x!, y!, {button});
+      const outcome = await waitForActionOrPause(
+        page.mouse.click(x!, y!, {button}),
+        context.debuggerContext,
+      );
+      if (outcome.status === 'paused') {
+        paused = true;
+      } else if (outcome.status === 'error') {
+        throw outcome.error;
+      }
     } catch (error) {
       if (error instanceof ToolError) {
         throw error;
@@ -392,17 +429,24 @@ export const clickElement = defineTool({
       );
     } finally {
       for (let i = heldModifiers.length - 1; i >= 0; i--) {
-        await page.keyboard.up(heldModifiers[i]).catch(() => undefined);
+        if (paused) {
+          void page.keyboard.up(heldModifiers[i]).catch(() => undefined);
+        } else {
+          await page.keyboard.up(heldModifiers[i]).catch(() => undefined);
+        }
       }
     }
 
     response.appendResponseLine(
-      `Clicked top-level page CSS viewport coordinates (${x}, ${y}) with ${button} button.`,
+      paused
+        ? `Click at top-level page CSS viewport coordinates (${x}, ${y}) paused execution at a breakpoint.`
+        : `Clicked top-level page CSS viewport coordinates (${x}, ${y}) with ${button} button.`,
     );
     response.setStructuredContent({
       action: 'click',
       x: x!,
       y: y!,
+      ...(paused ? {paused: true} : {}),
     });
   },
 });
@@ -429,6 +473,7 @@ export const fillElement = defineTool({
     charLength: zod.number().int(),
     cleared: zod.boolean(),
     element: ELEMENT_METADATA_SCHEMA,
+    paused: zod.boolean().optional(),
   }),
   schema: {
     selector: zod
@@ -476,102 +521,115 @@ export const fillElement = defineTool({
     }
 
     const frame = context.getSelectedFrame();
-    const {index, matchedCount, metadata} = await withVerifiedVisibleElement(
-      frame,
-      selector,
-      explicitIndex,
-      'fill',
-      request.signal,
-      async element => {
-        if (!(await element.isEditable())) {
-          throw new ToolError(
-            'PRECONDITION_FAILED',
-            `Matched element at index ${explicitIndex ?? 0} is not editable.`,
-          );
-        }
-        const readValue = () =>
-          element.evaluate(node => {
-            if (
-              node instanceof HTMLInputElement ||
-              node instanceof HTMLTextAreaElement
-            )
-              return node.value;
-            if (node instanceof HTMLElement && node.isContentEditable)
-              return node.innerText;
-            return null;
-          });
-        const before = clear ? '' : await readValue();
-        throwIfAbortedBeforeAction(request.signal, 'fill');
-        await verifyFocus(element, explicitIndex ?? 0, 'fill');
-        throwIfAbortedBeforeAction(request.signal, 'fill');
-        if (clear) {
-          await element.fill(value, {timeout});
-        } else {
-          // Collapse any existing text selection to the end so append mode
-          // inserts after existing content rather than overwriting selected text.
-          const collapsed = await element.evaluate(node => {
-            if (
-              node instanceof HTMLInputElement ||
-              node instanceof HTMLTextAreaElement
-            ) {
-              const len = node.value.length;
-              try {
-                node.setSelectionRange(len, len);
-                return true;
-              } catch {
-                // Input types such as number/email reject setSelectionRange;
-                // reassigning value clears the active selection and places the
-                // caret at the end without firing extra user input events.
-                const current = node.value;
-                node.value = '';
-                node.value = current;
+    const {index, matchedCount, metadata, paused} =
+      await withVerifiedVisibleElement(
+        frame,
+        selector,
+        explicitIndex,
+        'fill',
+        request.signal,
+        async element => {
+          if (!(await element.isEditable())) {
+            throw new ToolError(
+              'PRECONDITION_FAILED',
+              `Matched element at index ${explicitIndex ?? 0} is not editable.`,
+            );
+          }
+          const readValue = () =>
+            element.evaluate(node => {
+              if (
+                node instanceof HTMLInputElement ||
+                node instanceof HTMLTextAreaElement
+              )
+                return node.value;
+              if (node instanceof HTMLElement && node.isContentEditable)
+                return node.innerText;
+              return null;
+            });
+          const before = clear ? '' : await readValue();
+          throwIfAbortedBeforeAction(request.signal, 'fill');
+          await verifyFocus(element, explicitIndex ?? 0, 'fill');
+          throwIfAbortedBeforeAction(request.signal, 'fill');
+          if (clear) {
+            await element.fill(value, {timeout});
+          } else {
+            // Collapse any existing text selection to the end so append mode
+            // inserts after existing content rather than overwriting selected text.
+            const collapsed = await element.evaluate(node => {
+              if (
+                node instanceof HTMLInputElement ||
+                node instanceof HTMLTextAreaElement
+              ) {
+                const len = node.value.length;
+                try {
+                  node.setSelectionRange(len, len);
+                  return true;
+                } catch {
+                  // Input types such as number/email reject setSelectionRange;
+                  // reassigning value clears the active selection and places the
+                  // caret at the end without firing extra user input events.
+                  const current = node.value;
+                  node.value = '';
+                  node.value = current;
+                  return true;
+                }
+              } else if (
+                node instanceof HTMLElement &&
+                node.isContentEditable
+              ) {
+                const selection = window.getSelection();
+                if (selection) {
+                  const range = document.createRange();
+                  range.selectNodeContents(node);
+                  range.collapse(false);
+                  selection.removeAllRanges();
+                  selection.addRange(range);
+                }
                 return true;
               }
-            } else if (node instanceof HTMLElement && node.isContentEditable) {
-              const selection = window.getSelection();
-              if (selection) {
-                const range = document.createRange();
-                range.selectNodeContents(node);
-                range.collapse(false);
-                selection.removeAllRanges();
-                selection.addRange(range);
+              return false;
+            });
+            if (!collapsed) {
+              await element.press('ArrowRight', {timeout});
+            }
+            const keyboard = context.getSelectedPage().keyboard;
+            const start = Date.now();
+            for (const char of value) {
+              await verifyFocus(element, explicitIndex ?? 0, 'append');
+              request.signal?.throwIfAborted();
+              if (timeout && Date.now() - start >= timeout) {
+                throw new ToolError(
+                  'TIMEOUT',
+                  'Typing timed out. The field may contain a partial value.',
+                  {retryable: false},
+                );
               }
-              return true;
+              await keyboard.type(char);
             }
-            return false;
-          });
-          if (!collapsed) {
-            await element.press('ArrowRight', {timeout});
           }
-          const keyboard = context.getSelectedPage().keyboard;
-          const start = Date.now();
-          for (const char of value) {
-            await verifyFocus(element, explicitIndex ?? 0, 'append');
-            request.signal?.throwIfAborted();
-            if (timeout && Date.now() - start >= timeout) {
-              throw new ToolError(
-                'TIMEOUT',
-                'Typing timed out. The field may contain a partial value.',
-                {retryable: false},
-              );
-            }
-            await keyboard.type(char);
+          if (
+            context.debuggerContext?.isEnabled() &&
+            context.debuggerContext.isPaused()
+          ) {
+            return;
           }
-        }
-        const expected = (before ?? '') + value;
-        const after = await readValue();
-        if (after !== null && after !== expected.replace(/\r\n?/g, '\n')) {
-          throw new ToolError(
-            'CONFLICT',
-            'The field did not retain the requested value. Inspect the page before retrying.',
-            {retryable: false},
-          );
-        }
-      },
-    );
+          const expected = (before ?? '') + value;
+          const after = await readValue();
+          if (after !== null && after !== expected.replace(/\r\n?/g, '\n')) {
+            throw new ToolError(
+              'CONFLICT',
+              'The field did not retain the requested value. Inspect the page before retrying.',
+              {retryable: false},
+            );
+          }
+        },
+        context.debuggerContext,
+      );
 
     response.appendResponseLine(
-      `${clear ? 'Filled' : 'Typed into'} ${metadata.tagName} matched by ${selector} at index ${index} (${value.length} chars).`,
+      paused
+        ? `Input on ${metadata.tagName} matched by ${selector} at index ${index} paused execution at a breakpoint.`
+        : `${clear ? 'Filled' : 'Typed into'} ${metadata.tagName} matched by ${selector} at index ${index} (${value.length} chars).`,
     );
     response.setStructuredContent({
       action: 'fill',
@@ -581,6 +639,7 @@ export const fillElement = defineTool({
       charLength: value.length,
       cleared: clear,
       element: metadata,
+      ...(paused ? {paused: true} : {}),
     });
   },
 });
@@ -606,6 +665,7 @@ export const pressKey = defineTool({
     index: zod.number().int().optional(),
     matchedCount: zod.number().int().optional(),
     element: ELEMENT_METADATA_SCHEMA.optional(),
+    paused: zod.boolean().optional(),
   }),
   schema: {
     key: zod
@@ -641,28 +701,32 @@ export const pressKey = defineTool({
 
     if (selector !== undefined) {
       const frame = context.getSelectedFrame();
-      const {index, matchedCount, metadata} = await withVerifiedVisibleElement(
-        frame,
-        selector,
-        explicitIndex,
-        'key press',
-        request.signal,
-        async element => {
-          const isDisabled = await element.isDisabled().catch(() => false);
-          if (isDisabled) {
-            throw new ToolError(
-              'PRECONDITION_FAILED',
-              `Matched element at index ${explicitIndex ?? 0} is disabled and cannot receive keyboard focus.`,
-            );
-          }
-          await element.focus();
-          await verifyFocus(element, explicitIndex ?? 0, 'press');
-          throwIfAbortedBeforeAction(request.signal, 'key press');
-          await element.press(key, {timeout});
-        },
-      );
+      const {index, matchedCount, metadata, paused} =
+        await withVerifiedVisibleElement(
+          frame,
+          selector,
+          explicitIndex,
+          'key press',
+          request.signal,
+          async element => {
+            const isDisabled = await element.isDisabled().catch(() => false);
+            if (isDisabled) {
+              throw new ToolError(
+                'PRECONDITION_FAILED',
+                `Matched element at index ${explicitIndex ?? 0} is disabled and cannot receive keyboard focus.`,
+              );
+            }
+            await element.focus();
+            await verifyFocus(element, explicitIndex ?? 0, 'press');
+            throwIfAbortedBeforeAction(request.signal, 'key press');
+            await element.press(key, {timeout});
+          },
+          context.debuggerContext,
+        );
       response.appendResponseLine(
-        `Pressed "${key}" on ${metadata.tagName} matched by ${selector} at index ${index}.`,
+        paused
+          ? `Key press "${key}" on ${metadata.tagName} matched by ${selector} at index ${index} paused execution at a breakpoint.`
+          : `Pressed "${key}" on ${metadata.tagName} matched by ${selector} at index ${index}.`,
       );
       response.setStructuredContent({
         action: 'press_key',
@@ -671,17 +735,30 @@ export const pressKey = defineTool({
         index,
         matchedCount,
         element: metadata,
+        ...(paused ? {paused: true} : {}),
       });
       return;
     }
 
     throwIfAbortedBeforeAction(request.signal, 'key press');
     const page = context.getSelectedPage();
-    await page.keyboard.press(key);
-    response.appendResponseLine(`Pressed "${key}" on the active element.`);
+    const outcome = await waitForActionOrPause(
+      page.keyboard.press(key),
+      context.debuggerContext,
+    );
+    if (outcome.status === 'error') {
+      throw outcome.error;
+    }
+    const paused = outcome.status === 'paused';
+    response.appendResponseLine(
+      paused
+        ? `Key press "${key}" on the active element paused execution at a breakpoint.`
+        : `Pressed "${key}" on the active element.`,
+    );
     response.setStructuredContent({
       action: 'press_key',
       key,
+      ...(paused ? {paused: true} : {}),
     });
   },
 });

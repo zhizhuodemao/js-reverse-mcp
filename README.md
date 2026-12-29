@@ -1,6 +1,6 @@
 # JS Reverse MCP
 
-[English](README_en.md) · [39 个工具](docs/tool-reference.md) · [架构与设计](docs/design.md) · [从 4.x 升级](docs/migration-v5.md)
+[English](README_en.md) · [41 个工具](docs/tool-reference.md) · [架构与设计](docs/design.md) · [从 4.x 升级](docs/migration-v5.md)
 
 [![js-reverse-mcp × 模真真](images/mozhenzhen-zh-2x1-js-reverse-mcp.jpg)](https://mozhenzhen.com/go/js-reverse-mcp)
 
@@ -29,7 +29,7 @@
 
 ## 能力全景
 
-全部 [39 个工具](docs/tool-reference.md) 按四个正交能力域组织：
+全部 [41 个工具](docs/tool-reference.md) 按四个正交能力域组织：
 
 | 能力域             | 覆盖能力                                                                                    |
 | ------------------ | ------------------------------------------------------------------------------------------- |

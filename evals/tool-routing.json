@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "expectedToolCount": 39,
+  "expectedToolCount": 41,
   "cases": [
     {
       "id": "list-script-urls",
@@ -330,6 +330,20 @@
         "selector": "#token-field",
         "type": "attribute-modified"
       }
+    },
+    {
+      "id": "close-tab-by-index",
+      "category": "page_frame",
+      "prompt": "Close open browser tab at page index 2 without shutting down the whole browser.",
+      "expectedTool": "close_page",
+      "expectedArgs": {"pageIdx": 2}
+    },
+    {
+      "id": "close-browser-session",
+      "category": "page_frame",
+      "prompt": "Shut down the active MCP browser instance and release its profile lock now that the session is finished.",
+      "expectedTool": "close_browser",
+      "expectedArgs": {}
     }
   ]
 }

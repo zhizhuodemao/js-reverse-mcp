@@ -11,6 +11,8 @@ import {test} from 'node:test';
 import {McpContext} from '../../src/McpContext.js';
 import type {BrowserContext, Debugger} from '../../src/third_party/index.js';
 import {
+  closeBrowser,
+  closePage,
   listPages,
   navigatePage,
   newPage,
@@ -273,4 +275,97 @@ test('new_page shows the selected 21st tab and list_pages still defaults to the 
   await listPages.handler({params: {}}, response, context);
   assert.equal((result.pages as unknown[]).length, 20);
   assert.equal((result.pagination as {pageIdx: number}).pageIdx, 0);
+});
+
+test('close_page closes explicit or selected tab and rejects closing the last tab', async () => {
+  const browserContext = new EventEmitter() as unknown as BrowserContext;
+  const main = {url: () => 'https://example.test/', name: () => ''};
+  const pages: Array<{
+    url: () => string;
+    isClosed: () => boolean;
+    mainFrame: () => typeof main;
+    frames: () => Array<typeof main>;
+    setDefaultTimeout: () => void;
+    setDefaultNavigationTimeout: () => void;
+    on: () => void;
+    off: () => void;
+    close: () => Promise<void>;
+  }> = [];
+  for (const url of ['https://a.test/', 'https://b.test/']) {
+    let closed = false;
+    const current = {
+      url: () => url,
+      isClosed: () => closed,
+      mainFrame: () => main,
+      frames: () => [main],
+      setDefaultTimeout: () => undefined,
+      setDefaultNavigationTimeout: () => undefined,
+      on: () => undefined,
+      off: () => undefined,
+      close: async () => {
+        closed = true;
+        const idx = pages.indexOf(current);
+        if (idx >= 0) pages.splice(idx, 1);
+      },
+    };
+    pages.push(current);
+  }
+  (browserContext as unknown as {pages: () => unknown[]}).pages = () => pages;
+
+  const context = await McpContext.from(
+    browserContext,
+    (() => undefined) as unknown as Debugger,
+  );
+  try {
+    await assert.rejects(
+      closePage.handler({params: {pageIdx: 9}}, {} as never, context),
+      {code: 'INVALID_ARGUMENT'},
+    );
+
+    let structured: Record<string, unknown> = {};
+    await closePage.handler(
+      {params: {}},
+      {
+        appendResponseLine: () => undefined,
+        setStructuredContent: (v: Record<string, unknown>) => {
+          structured = v;
+        },
+      } as never,
+      context,
+    );
+    assert.equal(structured.closedPageIdx, 0);
+    assert.equal(structured.closedUrl, 'https://a.test/');
+    assert.equal(context.getPages().length, 1);
+
+    await assert.rejects(
+      closePage.handler({params: {pageIdx: 0}}, {} as never, context),
+      {code: 'PRECONDITION_FAILED'},
+    );
+  } finally {
+    context.dispose();
+  }
+});
+
+test('close_browser reports closed mode or idempotent none when no browser is active', async () => {
+  let structured: Record<string, unknown> = {};
+  const lines: string[] = [];
+  const response = {
+    appendResponseLine: (v: string) => lines.push(v),
+    setStructuredContent: (v: Record<string, unknown>) => {
+      structured = v;
+    },
+  } as never;
+
+  await closeBrowser.handler({params: {}}, response, {
+    closeBrowser: async () => ({closed: false, closeMode: 'none'}),
+  } as never);
+  assert.deepEqual(structured, {closed: false, mode: 'none'});
+
+  await closeBrowser.handler({params: {}}, response, {
+    closeBrowser: async () => ({
+      closed: true,
+      closeMode: 'persistent-context',
+    }),
+  } as never);
+  assert.deepEqual(structured, {closed: true, mode: 'persistent-context'});
 });

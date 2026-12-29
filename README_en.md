@@ -1,6 +1,6 @@
 # JS Reverse MCP
 
-[中文](README.md) · [39 tools](docs/tool-reference.md) · [Architecture & Design](docs/design.en.md) · [Upgrade from 4.x](docs/migration-v5.md)
+[中文](README.md) · [41 tools](docs/tool-reference.md) · [Architecture & Design](docs/design.en.md) · [Upgrade from 4.x](docs/migration-v5.md)
 
 [![js-reverse-mcp × MoZhenZhen](images/mozhenzhen-zh-2x1-js-reverse-mcp.jpg)](https://mozhenzhen.com/go/js-reverse-mcp)
 
@@ -29,7 +29,7 @@ Reshapes Chrome DevTools into orthogonal, low-noise, protocol-level anti-detecti
 
 ## Capabilities
 
-All [39 tools](docs/tool-reference.md) are organized into four orthogonal domains:
+All [41 tools](docs/tool-reference.md) are organized into four orthogonal domains:
 
 | Domain                        | Capabilities                                                                                                   |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------- |

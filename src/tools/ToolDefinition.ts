@@ -95,6 +95,11 @@ export interface ToolDefinition<
   };
   /** Override the default end-to-end execution timeout for this tool. */
   timeoutMs?: number;
+  /**
+   * When false, executeTool skips lazy browser launch / URL guards and passes a
+   * lightweight session-control context (used by close_browser).
+   */
+  requiresBrowser?: boolean;
   /** CDP collectors/domains that must be active before this tool runs. */
   capabilities?: readonly ToolCapability[];
   /** Typed structured-content envelope for this tool. */
@@ -176,6 +181,10 @@ export type Context = Readonly<{
   isPageSelected(page: Page): boolean;
   newPage(): Promise<Page>;
   closePage(pageIdx: number): Promise<void>;
+  closeBrowser?(): Promise<{
+    closed: boolean;
+    closeMode: 'connected-cdp' | 'launched' | 'persistent-context' | 'none';
+  }>;
   selectPage(page: Page): Promise<void>;
   prepareForNavigation(): Promise<void>;
   runManagedNavigation<T>(action: () => Promise<T>): Promise<T>;
@@ -320,7 +329,7 @@ export function defineTool<
 }
 
 export const CLOSE_PAGE_ERROR =
-  'The last open page cannot be closed. It is fine to keep it open.';
+  'The last open page cannot be closed with close_page; use close_browser to shut down the browser session or navigate_page to reuse this tab.';
 
 export const timeoutSchema = {
   timeout: zod

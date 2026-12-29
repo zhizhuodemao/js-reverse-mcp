@@ -62,3 +62,21 @@ test('external cancellation is linked into the operation signal', async () => {
   controller.abort(new Error('client cancelled'));
   await assert.rejects(call, /client cancelled/);
 });
+
+test('bounded drain releases the caller when an aborted operation never settles', async () => {
+  const never = new Promise<string>(() => undefined);
+  const call = runAbortableOperation(() => never, {
+    timeoutMs: 10,
+    drainTimeoutMs: 25,
+    timeoutMessage: 'Tool "evaluate_script" timed out after 10ms',
+  });
+
+  await assert.rejects(
+    call,
+    (err: unknown) =>
+      err instanceof Error &&
+      'code' in err &&
+      (err as {code: string}).code === 'TIMEOUT' &&
+      /did not settle within 25ms/.test(err.message),
+  );
+});

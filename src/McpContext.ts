@@ -811,7 +811,11 @@ export class McpContext implements Context {
   ): Promise<void> {
     const page = this.getSelectedPage();
     const waitForHelper = await this.getWaitForHelper(page);
-    return waitForHelper.waitForEventsAfterAction(action);
+    return waitForHelper.waitForEventsAfterAction(
+      action,
+      () =>
+        this.#debuggerContext.isEnabled() && this.#debuggerContext.isPaused(),
+    );
   }
 
   getNetworkRequestStableId(request: HTTPRequest): number {

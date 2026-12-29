@@ -201,7 +201,10 @@ export class TargetState {
   getPageByIdx(idx: number): Page {
     const page = this.#pages[idx];
     if (!page) {
-      throw new Error('No page found');
+      throw new ToolError(
+        'INVALID_ARGUMENT',
+        `No page found at index ${idx} (${this.#pages.length} open page(s)).`,
+      );
     }
     return page;
   }
@@ -324,10 +327,10 @@ export class TargetState {
   }
 
   async closePage(pageIdx: number): Promise<void> {
-    if (this.#pages.length === 1) {
-      throw new Error(CLOSE_PAGE_ERROR);
-    }
     const page = this.getPageByIdx(pageIdx);
+    if (this.#pages.length <= 1) {
+      throw new ToolError('PRECONDITION_FAILED', CLOSE_PAGE_ERROR);
+    }
     await page.close({runBeforeUnload: false});
   }
 

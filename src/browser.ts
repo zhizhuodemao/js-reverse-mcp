@@ -269,11 +269,13 @@ function isBrowserOccupiedError(error: unknown): boolean {
   ].some(fragment => message.includes(fragment));
 }
 
-export async function closeBrowser(reason: string): Promise<void> {
+export async function closeActiveBrowser(
+  reason: string,
+): Promise<{closed: boolean; closeMode: BrowserCloseMode | 'none'}> {
   const result =
     browserResult ?? (await browserStart.pending?.catch(() => undefined));
   if (!result) {
-    return;
+    return {closed: false, closeMode: 'none'};
   }
   browserResult = undefined;
 
@@ -281,6 +283,11 @@ export async function closeBrowser(reason: string): Promise<void> {
   logger('Closing browser due to', closeReason);
 
   await closeBrowserResult(result, closeReason);
+  return {closed: true, closeMode: result.closeMode};
+}
+
+export async function closeBrowser(reason: string): Promise<void> {
+  await closeActiveBrowser(reason);
 }
 
 export async function closeBrowserResult(

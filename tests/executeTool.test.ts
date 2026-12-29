@@ -291,3 +291,81 @@ test('executeTool normalizes errors into structuredContent and releases the mute
   );
   assert.equal(nextResult.isError, undefined);
 });
+
+test('debugger control tools use debuggerMutex instead of blocking behind toolMutex', async () => {
+  const mutex = new Mutex();
+  const debuggerMutex = new Mutex();
+  const heldGuard = await mutex.acquire();
+  try {
+    const tool = createTool({
+      name: 'pause_or_resume',
+      handler: async (_request, response) => {
+        response.appendResponseLine('Execution resumed.');
+        response.setStructuredContent({action: 'resume', state: 'running'});
+      },
+    });
+    const result = await executeTool(
+      tool,
+      {},
+      {
+        mutex,
+        debuggerMutex,
+        defaultTimeoutMs: 50,
+        getContext: async () =>
+          ({
+            getSelectedPage: () => ({url: () => 'https://example.test/'}),
+            ensureCapabilities: async () => undefined,
+          }) as unknown as Context,
+        assertUrlAllowed: () => undefined,
+      },
+    );
+    assert.equal(result.isError, undefined);
+  } finally {
+    heldGuard.dispose();
+  }
+});
+
+test('close_browser uses closeBrowserSession without lazily launching a browser via getContext', async () => {
+  const mutex = new Mutex();
+  const lifecycleMutex = new Mutex();
+  const heldGuard = await mutex.acquire();
+  let getContextCalled = false;
+  let closeSessionCalled = 0;
+
+  try {
+    const tool = createTool({
+      name: 'close_browser',
+      requiresBrowser: false,
+      handler: async (_request, response, context) => {
+        const res = await context.closeBrowser!();
+        response.appendResponseLine(res.closed ? 'closed' : 'none');
+        response.setStructuredContent({
+          closed: res.closed,
+          mode: res.closeMode,
+        });
+      },
+    });
+    const result = await executeTool(
+      tool,
+      {},
+      {
+        mutex,
+        lifecycleMutex,
+        defaultTimeoutMs: 50,
+        getContext: async () => {
+          getContextCalled = true;
+          throw new Error('must not launch browser during close_browser');
+        },
+        closeBrowserSession: async () => {
+          closeSessionCalled++;
+          return {closed: true, closeMode: 'persistent-context'};
+        },
+      },
+    );
+    assert.equal(result.isError, undefined);
+    assert.equal(getContextCalled, false);
+    assert.equal(closeSessionCalled, 1);
+  } finally {
+    heldGuard.dispose();
+  }
+});

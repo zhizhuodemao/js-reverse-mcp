@@ -136,7 +136,10 @@ function updateReadmeTools(filePath: string, tools: Tool[]): void {
   }
   writeOrCheck(
     filePath,
-    current.replace(countLink, `[${tools.length} $1](docs/tool-reference.md)`),
+    current.replace(
+      /\[\d+ (个工具|tools)\]\(docs\/tool-reference\.md\)/g,
+      `[${tools.length} $1](docs/tool-reference.md)`,
+    ),
   );
 }
 

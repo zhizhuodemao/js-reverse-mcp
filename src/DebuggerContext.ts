@@ -174,6 +174,7 @@ export class DebuggerContext {
   #enabled = false;
   #pausedState: PausedState = {isPaused: false, callFrames: []};
   #pendingPauseWaiters = new Set<(reason?: Error) => void>();
+  #pauseListeners = new Set<() => void>();
 
   /**
    * Enable the debugger and start tracking scripts.
@@ -410,6 +411,13 @@ export class DebuggerContext {
       data: event.data,
       hitBreakpoints: event.hitBreakpoints,
     };
+    for (const listener of [...this.#pauseListeners]) {
+      try {
+        listener();
+      } catch {
+        // Isolate internal pause observers from CDP event handling.
+      }
+    }
   };
 
   #onResumed = (): void => {
@@ -423,6 +431,16 @@ export class DebuggerContext {
    */
   isPaused(): boolean {
     return this.#pausedState.isPaused;
+  }
+
+  /**
+   * Subscribe to future Debugger.paused transitions. Returns an unsubscribe callback.
+   */
+  onPaused(listener: () => void): () => void {
+    this.#pauseListeners.add(listener);
+    return () => {
+      this.#pauseListeners.delete(listener);
+    };
   }
 
   /**

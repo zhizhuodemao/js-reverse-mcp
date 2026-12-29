@@ -22,7 +22,19 @@ export const PAGE_RECOVERY_TOOLS = new Set([
   'new_page',
   'navigate_page',
   'select_page',
+  'close_page',
+  'close_browser',
 ]);
+
+export const DEBUGGER_CONTROL_TOOLS = new Set([
+  'get_paused_info',
+  'pause_or_resume',
+  'step',
+  'remove_breakpoint',
+  'list_breakpoints',
+]);
+
+export const LIFECYCLE_CONTROL_TOOLS = new Set(['close_browser']);
 
 export function createErrorResult(
   toolName: string,
@@ -53,7 +65,13 @@ export function createErrorResult(
 
 export interface ExecuteToolOptions {
   mutex: Mutex;
+  debuggerMutex?: Mutex;
+  lifecycleMutex?: Mutex;
   getContext: () => Promise<Context>;
+  closeBrowserSession?: () => Promise<{
+    closed: boolean;
+    closeMode: 'connected-cdp' | 'launched' | 'persistent-context' | 'none';
+  }>;
   defaultTimeoutMs?: number;
   signal?: AbortSignal;
   log?: (message: string) => void;
@@ -86,9 +104,15 @@ export async function executeTool(
     );
   }
 
+  const activeMutex = LIFECYCLE_CONTROL_TOOLS.has(tool.name)
+    ? (options.lifecycleMutex ?? options.mutex)
+    : DEBUGGER_CONTROL_TOOLS.has(tool.name)
+      ? (options.debuggerMutex ?? options.mutex)
+      : options.mutex;
+
   let guard: InstanceType<typeof Mutex.Guard>;
   try {
-    guard = await options.mutex.acquire({
+    guard = await activeMutex.acquire({
       timeoutMs: defaultTimeoutMs,
       signal: options.signal,
     });
@@ -101,9 +125,14 @@ export async function executeTool(
     log?.(`${tool.name} request: ${formatLogValue(params)}`);
     // Browser startup is shared across callers and can legitimately take
     // longer than an ordinary tool call (notably the first cloak setup).
-    // Keep the mutex until the shared start settles, then apply the tool's
-    // execution budget to the actual operation.
-    const context = await options.getContext();
+    // Tools with requiresBrowser=false (such as close_browser) must not
+    // lazily launch a browser just to close it.
+    const context =
+      tool.requiresBrowser === false && options.closeBrowserSession
+        ? ({
+            closeBrowser: options.closeBrowserSession,
+          } as unknown as Context)
+        : await options.getContext();
     log?.(`${tool.name} context: resolved`);
 
     const timeoutMs = tool.timeoutMs ?? defaultTimeoutMs;
@@ -111,10 +140,15 @@ export async function executeTool(
       async signal => {
         signal.throwIfAborted();
 
-        if (!PAGE_RECOVERY_TOOLS.has(tool.name)) {
+        if (
+          tool.requiresBrowser !== false &&
+          !PAGE_RECOVERY_TOOLS.has(tool.name)
+        ) {
           assertUrlAllowed(context.getSelectedPage().url());
         }
-        await context.ensureCapabilities(tool.capabilities ?? []);
+        if (tool.requiresBrowser !== false) {
+          await context.ensureCapabilities(tool.capabilities ?? []);
+        }
         signal.throwIfAborted();
 
         const response = new McpResponse();
@@ -127,7 +161,10 @@ export async function executeTool(
           context,
         );
 
-        if (!PAGE_RECOVERY_TOOLS.has(tool.name)) {
+        if (
+          tool.requiresBrowser !== false &&
+          !PAGE_RECOVERY_TOOLS.has(tool.name)
+        ) {
           assertUrlAllowed(context.getSelectedPage().url());
         }
 

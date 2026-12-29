@@ -13,6 +13,7 @@ import {
 } from '../LocalFileAccess.js';
 import {zod} from '../third_party/index.js';
 import {normalizeToolError, ToolError} from '../ToolError.js';
+import {waitForActionOrPause} from '../utils/pauseAware.js';
 
 import {ToolCategory} from './categories.js';
 import {createToolOutputSchema, defineTool} from './ToolDefinition.js';
@@ -158,7 +159,7 @@ async function runCancellableEvaluation<T>(
 export const evaluateScript = defineTool({
   name: 'evaluate_script',
   description:
-    'Evaluates a JavaScript function in the selected frame (isolated world by default, or page main world with mainWorld=true) without forcing Debugger activation, or in a paused call frame by frameIndex while execution is paused. Inline JSON results truncate at 8192 characters and binary ArrayBuffer/typed-array results require outputFile; localFilePath passes one host file (<=10 MiB running, <=512 KiB paused) as {localFile: {path, name, size, base64, text?}}. File I/O enforces --allowedRoots.',
+    'Evaluates a JavaScript function in the selected frame (isolated world by default, or page main world with mainWorld=true) without forcing Debugger activation, or in a paused call frame by frameIndex while execution is paused. Returns early with {resultType: "paused", paused: true} (without writing outputFile) if running execution hits a debugger breakpoint. Inline JSON results truncate at 8192 characters and binary ArrayBuffer/typed-array results require outputFile; localFilePath passes one host file (<=10 MiB running, <=512 KiB paused) as {localFile: {path, name, size, base64, text?}}. File I/O enforces --allowedRoots.',
   annotations: {
     title: 'Evaluate Script',
     category: ToolCategory.DEBUGGING,
@@ -174,6 +175,7 @@ export const evaluateScript = defineTool({
     byteLength: zod.number().int().optional(),
     charLength: zod.number().int().optional(),
     truncated: zod.boolean().optional(),
+    paused: zod.boolean().optional(),
   }),
   schema: {
     function: zod
@@ -500,34 +502,71 @@ export const evaluateScript = defineTool({
     const terminateExecution = () => context.terminateExecution();
     const frame = context.getSelectedFrame();
 
+    const appendPausedEarlyReturn = () => {
+      response.appendResponseLine(
+        'Script execution paused at a breakpoint before returning.',
+      );
+      if (outputFile) {
+        response.appendResponseLine(
+          'outputFile was not written because execution paused before producing a return value.',
+        );
+      }
+      response.appendResponseLine(
+        'Use get_paused_info or evaluate_script (paused mode) to inspect state, and pause_or_resume to continue.',
+      );
+      response.setStructuredContent({
+        resultType: 'paused',
+        paused: true,
+      });
+    };
+
     if (mainWorld ?? false) {
-      const result = await runCancellableEvaluation(
-        request.signal,
-        terminateExecution,
-        async () => {
-          // Patchright defaults evaluate() to its utility world. Its third
-          // parameter selects the frame's main world directly. This preserves
-          // the selected iframe execution context and avoids the CSP-blocked
-          // inline <script> bridge previously used here.
-          return await frame.evaluate(
-            `(${wrapResultAsync()})()`,
-            undefined,
-            false,
-          );
-        },
+      const outcome = await waitForActionOrPause(
+        runCancellableEvaluation(
+          request.signal,
+          terminateExecution,
+          async () => {
+            // Patchright defaults evaluate() to its utility world. Its third
+            // parameter selects the frame's main world directly. This preserves
+            // the selected iframe execution context and avoids the CSP-blocked
+            // inline <script> bridge previously used here.
+            return await frame.evaluate(
+              `(${wrapResultAsync()})()`,
+              undefined,
+              false,
+            );
+          },
+        ),
+        debugger_,
       );
 
-      await handleEvalResult(result as string);
+      if (outcome.status === 'paused') {
+        appendPausedEarlyReturn();
+        return;
+      }
+      if (outcome.status === 'error') {
+        throw outcome.error;
+      }
+
+      await handleEvalResult(outcome.value as string);
       return;
     }
 
     await context.waitForEventsAfterAction(async () => {
-      const result = await runCancellableEvaluation(
-        request.signal,
-        terminateExecution,
-        () => frame.evaluate(`(${wrapResultAsync()})()`),
+      const outcome = await waitForActionOrPause(
+        runCancellableEvaluation(request.signal, terminateExecution, () =>
+          frame.evaluate(`(${wrapResultAsync()})()`),
+        ),
+        debugger_,
       );
-      await handleEvalResult(result as string);
+      if (outcome.status === 'paused') {
+        appendPausedEarlyReturn();
+        return;
+      }
+      if (outcome.status === 'error') {
+        throw outcome.error;
+      }
+      await handleEvalResult(outcome.value as string);
     });
   },
 });

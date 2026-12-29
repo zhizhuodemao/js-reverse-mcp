@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import {
+  closeActiveBrowser,
   closeBrowser,
   ensureBrowserConnected,
   ensureBrowserLaunched,
@@ -121,7 +122,15 @@ Some tools can read from and write to the local filesystem. ${
 };
 
 const toolMutex = new Mutex();
+const debuggerMutex = new Mutex();
+const lifecycleMutex = new Mutex();
 const SHUTDOWN_TIMEOUT_MS = 5_000;
+
+async function closeBrowserSession() {
+  context?.dispose();
+  context = undefined;
+  return await closeActiveBrowser('close_browser tool');
+}
 
 function getErrorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -141,7 +150,10 @@ function registerTool(tool: ToolDefinition): void {
     (params, extra): Promise<CallToolResult> => {
       return executeTool(tool, params as Record<string, unknown>, {
         mutex: toolMutex,
+        debuggerMutex,
+        lifecycleMutex,
         getContext,
+        closeBrowserSession,
         signal: extra.signal,
         log: message => logger(message),
       });

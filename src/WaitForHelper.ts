@@ -144,6 +144,7 @@ export class WaitForHelper {
 
   async waitForEventsAfterAction(
     action: () => Promise<unknown>,
+    shouldSkipPostWait?: () => boolean,
   ): Promise<void> {
     const doAction = async () => {
       const navigationFinished = this.waitForNavigationStarted()
@@ -165,8 +166,16 @@ export class WaitForHelper {
         throw error;
       }
 
+      if (shouldSkipPostWait?.()) {
+        this.#abortController.abort();
+        return;
+      }
+
       try {
         await navigationFinished;
+        if (shouldSkipPostWait?.()) {
+          return;
+        }
 
         // Wait for stable dom after navigation so we execute in
         // the correct context

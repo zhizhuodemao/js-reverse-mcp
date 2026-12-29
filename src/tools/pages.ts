@@ -8,6 +8,11 @@ import {appendPagesSnapshot} from '../domains/pages/renderPagesSnapshot.js';
 import {assertBrowserUrlAllowed} from '../LocalFileAccess.js';
 import {zod} from '../third_party/index.js';
 import {normalizeToolError, ToolError} from '../ToolError.js';
+import {
+  type PauseAwareResult,
+  type PauseStateReader,
+  waitForActionOrPause,
+} from '../utils/pauseAware.js';
 
 import {ToolCategory} from './categories.js';
 import {
@@ -20,21 +25,8 @@ import {
 
 // Default navigation timeout in milliseconds (10 seconds)
 const DEFAULT_NAV_TIMEOUT = 10000;
-const PAUSE_POLL_INTERVAL_MS = 50;
 
-export type NavigationWaitResult<T = unknown> =
-  | {status: 'completed'; value: T}
-  | {status: 'paused'}
-  | {status: 'error'; error: unknown};
-
-interface PauseStateReader {
-  isEnabled(): boolean;
-  isPaused(): boolean;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
+export type NavigationWaitResult<T = unknown> = PauseAwareResult<T>;
 
 function throwNavigationFailure(error: unknown): never {
   const normalized = normalizeToolError(error, {readOnly: false});
@@ -51,31 +43,7 @@ export async function waitForNavigationOrPause<T>(
   navigation: Promise<T>,
   debugger_: PauseStateReader,
 ): Promise<NavigationWaitResult<T>> {
-  const navigationResult = navigation.then(
-    value => ({status: 'completed', value}) as const,
-    error => ({status: 'error', error}) as const,
-  );
-
-  if (!debugger_.isEnabled()) {
-    return navigationResult;
-  }
-
-  let stopped = false;
-  const pauseResult = (async (): Promise<NavigationWaitResult<T>> => {
-    while (!stopped) {
-      if (debugger_.isPaused()) {
-        return {status: 'paused'};
-      }
-      await delay(PAUSE_POLL_INTERVAL_MS);
-    }
-    // The loop only stops after another raced branch has resolved. This value
-    // is never selected, but keeps the polling task finite.
-    return {status: 'completed', value: undefined as T};
-  })();
-
-  const result = await Promise.race([navigationResult, pauseResult]);
-  stopped = true;
-  return result;
+  return await waitForActionOrPause(navigation, debugger_);
 }
 
 const PAGES_SNAPSHOT_DATA_SHAPE = {
@@ -104,6 +72,17 @@ const NAVIGATE_PAGE_OUTPUT_SCHEMA = createToolOutputSchema({
   ...PAGES_SNAPSHOT_DATA_SHAPE,
   navigationStatus: zod.enum(['completed', 'paused']),
   paused: zod.boolean(),
+});
+
+const CLOSE_PAGE_OUTPUT_SCHEMA = createToolOutputSchema({
+  ...PAGES_SNAPSHOT_DATA_SHAPE,
+  closedPageIdx: zod.number().int(),
+  closedUrl: zod.string(),
+});
+
+const CLOSE_BROWSER_OUTPUT_SCHEMA = createToolOutputSchema({
+  closed: zod.boolean(),
+  mode: zod.enum(['persistent-context', 'launched', 'connected-cdp', 'none']),
 });
 
 export const listPages = defineTool({
@@ -400,5 +379,98 @@ export const navigatePage = defineTool({
     response.setSummary?.(
       navigationCompleted ? navSpec.onCompleteLine() : navSpec.pausedLine,
     );
+  },
+});
+
+export const closePage = defineTool({
+  name: 'close_page',
+  description:
+    'Closes an open browser tab by snapshot index from list_pages (or the currently selected page when pageIdx is omitted) and updates selection to a remaining open page. Indices shift after closing. Fails with PRECONDITION_FAILED if only one page remains open (use close_browser to shut down the browser session).',
+  annotations: {
+    title: 'Close Page',
+    category: ToolCategory.NAVIGATION,
+    readOnlyHint: false,
+    destructiveHint: true,
+  },
+  outputSchema: CLOSE_PAGE_OUTPUT_SCHEMA,
+  schema: {
+    pageIdx: zod
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Zero-based page index from list_pages to close. Omit to close the currently selected page.',
+      ),
+  },
+  handler: async (request, response, context) => {
+    const pages = context.getPages();
+    let targetIdx = request.params.pageIdx;
+    if (targetIdx === undefined) {
+      const selected = context.getSelectedPage();
+      const idx = pages.indexOf(selected);
+      if (idx === -1) {
+        throw new ToolError(
+          'PRECONDITION_FAILED',
+          'No selected page is available to close.',
+        );
+      }
+      targetIdx = idx;
+    }
+
+    const targetPage = context.getPageByIdx(targetIdx);
+    const closedUrl = targetPage.url();
+    await context.closePage(targetIdx);
+
+    const summary = `Closed page ${targetIdx} (${closedUrl}).`;
+    response.appendResponseLine(summary);
+    await appendPagesSnapshot(response, context, undefined, {
+      closedPageIdx: targetIdx,
+      closedUrl,
+    });
+    response.setSummary?.(summary);
+  },
+});
+
+export const closeBrowser = defineTool({
+  name: 'close_browser',
+  description:
+    'Closes the active MCP browser session (shutting down the launched Chrome instance and releasing its persistent profile lock, or disconnecting the CDP transport when attached via --browserUrl) and resets in-memory session state without lazily launching a browser when none is open. Subsequent browser tools automatically start or reconnect a fresh session.',
+  annotations: {
+    title: 'Close Browser',
+    category: ToolCategory.NAVIGATION,
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+  },
+  requiresBrowser: false,
+  outputSchema: CLOSE_BROWSER_OUTPUT_SCHEMA,
+  schema: {},
+  handler: async (_request, response, context) => {
+    const result = context.closeBrowser
+      ? await context.closeBrowser()
+      : {closed: false, closeMode: 'none' as const};
+
+    if (!result.closed) {
+      const summary = 'No active browser session was open.';
+      response.appendResponseLine(summary);
+      response.setStructuredContent({
+        closed: false,
+        mode: 'none',
+      });
+      response.setSummary?.(summary);
+      return;
+    }
+
+    const summary =
+      result.closeMode === 'connected-cdp'
+        ? 'Disconnected from external CDP browser session.'
+        : 'Closed active browser session and released profile lock.';
+    response.appendResponseLine(summary);
+    response.setStructuredContent({
+      closed: true,
+      mode: result.closeMode,
+    });
+    response.setSummary?.(summary);
   },
 });

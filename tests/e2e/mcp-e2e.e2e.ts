@@ -2963,4 +2963,87 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     const diskBody = await fs.readFile(savedBodyPath, 'utf8');
     assert.equal(diskBody, 'INSTANT_NAV_BODY_' + 'Z'.repeat(4096));
   });
+
+  await test('async evaluate_script hitting a breakpoint returns paused without deadlocking mutex, and close_page / close_browser manage session lifecycle', async () => {
+    await callTool('navigate_page', {url: `${baseUrl}/b`});
+    await callTool('evaluate_script', {
+      mainWorld: true,
+      function: `() => {
+        const s = document.createElement('script');
+        s.textContent = 'function __deadlockProbe(v) { return v + 1; } document.addEventListener("probe-evt", () => __deadlockProbe(7)); //# sourceURL=deadlock-probe.js';
+        document.head.appendChild(s);
+        return true;
+      }`,
+    });
+
+    const bp = await callTool('set_breakpoint', {
+      text: 'function __deadlockProbe(v)',
+      urlFilter: 'deadlock-probe.js',
+    });
+    assert.equal(bp.structured?.ok, true, bp.text);
+    const bpId = (bp.structured?.data?.breakpointId as string) ?? '';
+    assert.ok(bpId.length > 0);
+
+    const evalRes = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: `async () => {
+        document.dispatchEvent(new Event('probe-evt'));
+        await new Promise(r => setTimeout(r, 50));
+        window.__resumedCompleted = true;
+        return 'done';
+      }`,
+    });
+    assert.equal(evalRes.structured?.ok, true, evalRes.text);
+    assert.deepEqual(evalRes.structured?.data, {
+      resultType: 'paused',
+      paused: true,
+    });
+
+    const pausedInfo = await callTool('get_paused_info', {
+      includeScopes: false,
+    });
+    assert.equal(pausedInfo.structured?.ok, true, pausedInfo.text);
+    assert.equal(pausedInfo.structured?.data?.paused, true);
+
+    await callTool('remove_breakpoint', {
+      action: 'remove',
+      breakpointId: bpId,
+    });
+    const resumed = await callTool('pause_or_resume', {action: 'resume'});
+    assert.equal(resumed.structured?.ok, true, resumed.text);
+
+    // Wait briefly for the resumed async timer to finish cleanly.
+    await new Promise(r => setTimeout(r, 120));
+    const check = await callTool('evaluate_script', {
+      mainWorld: true,
+      function: '() => Boolean(window.__resumedCompleted)',
+    });
+    assert.equal(check.structured?.data?.value, true);
+
+    // Open a second tab, close it with close_page, then shut down with close_browser and verify lazy relaunch.
+    const opened = await callTool('new_page', {url: `${baseUrl}/a`});
+    assert.equal(opened.structured?.ok, true, opened.text);
+    const pagesBefore = (opened.structured?.data?.pages ?? []) as Array<{
+      pageIdx: number;
+    }>;
+    assert.ok(pagesBefore.length >= 2);
+
+    const closedTab = await callTool('close_page', {});
+    assert.equal(closedTab.structured?.ok, true, closedTab.text);
+
+    const closedBrowser = await callTool('close_browser', {});
+    assert.equal(closedBrowser.structured?.ok, true, closedBrowser.text);
+    assert.equal(closedBrowser.structured?.data?.closed, true);
+
+    const closedAgain = await callTool('close_browser', {});
+    assert.equal(closedAgain.structured?.ok, true, closedAgain.text);
+    assert.deepEqual(closedAgain.structured?.data, {
+      closed: false,
+      mode: 'none',
+    });
+
+    // Subsequent tool calls transparently launch a fresh browser session.
+    const relaunched = await callTool('new_page', {url: `${baseUrl}/a`});
+    assert.equal(relaunched.structured?.ok, true, relaunched.text);
+  });
 });

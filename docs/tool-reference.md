@@ -2,7 +2,7 @@
 
 # JS Reverse MCP Tool Reference
 
-**Total: 39 tools.**
+**Total: 41 tools.**
 
 This reference is generated from the local server's `tools/list` response and CLI definitions.
 See the [runtime guide](design.en.md) or [中文设计文档](design.md) for target lifetimes, capture windows and side effects.
@@ -13,8 +13,10 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 ## Tool index
 
-- **[Navigation automation](#navigation-automation)** (7 tools)
+- **[Navigation automation](#navigation-automation)** (9 tools)
   - [`click_element`](#click_element)
+  - [`close_browser`](#close_browser)
+  - [`close_page`](#close_page)
   - [`fill_element`](#fill_element)
   - [`list_pages`](#list_pages)
   - [`navigate_page`](#navigate_page)
@@ -66,7 +68,7 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 **Result fields** · `readOnlyHint=false`
 
-`action`, `selector`?, `index`?, `matchedCount`?, `element`?, `x`?, `y`?
+`action`, `selector`?, `index`?, `matchedCount`?, `element`?, `x`?, `y`?, `paused`?
 
 **Parameters:**
 
@@ -80,13 +82,39 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 ---
 
+### `close_browser`
+
+**Description:** Closes the active MCP browser session (shutting down the launched Chrome instance and releasing its persistent profile lock, or disconnecting the CDP transport when attached via --browserUrl) and resets in-memory session state without lazily launching a browser when none is open. Subsequent browser tools automatically start or reconnect a fresh session.
+
+**Result fields** · `readOnlyHint=false`
+
+`closed`, `mode`
+
+**Parameters:** None
+
+---
+
+### `close_page`
+
+**Description:** Closes an open browser tab by snapshot index from [`list_pages`](#list_pages) (or the currently selected page when pageIdx is omitted) and updates selection to a remaining open page. Indices shift after closing. Fails with PRECONDITION_FAILED if only one page remains open (use [`close_browser`](#close_browser) to shut down the browser session).
+
+**Result fields** · `readOnlyHint=false`
+
+`pages`, `pagination`, `selectedFrame`?, `frameSelectionInvalidated`?, `closedPageIdx`, `closedUrl`
+
+**Parameters:**
+
+- **pageIdx** (integer) _(optional)_: Zero-based page index from [`list_pages`](#list_pages) to close. Omit to close the currently selected page.
+
+---
+
 ### `fill_element`
 
 **Description:** Focuses one visible editable element in the selected frame and inputs text via real CDP events (isTrusted=true). Replaces existing value by default (clear=true); clear=false appends keystrokes without clearing and requires a non-empty value. A focus change or value mismatch can return CONFLICT after partial input. Fails with CONFLICT on multiple matches unless index is set, or PRECONDITION_FAILED if not visible or not editable.
 
 **Result fields** · `readOnlyHint=false`
 
-`action`, `selector`, `index`, `matchedCount`, `charLength`, `cleared`, `element`
+`action`, `selector`, `index`, `matchedCount`, `charLength`, `cleared`, `element`, `paused`?
 
 **Parameters:**
 
@@ -152,7 +180,7 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 **Result fields** · `readOnlyHint=false`
 
-`action`, `key`, `selector`?, `index`?, `matchedCount`?, `element`?
+`action`, `key`, `selector`?, `index`?, `matchedCount`?, `element`?, `paused`?
 
 **Parameters:**
 
@@ -353,11 +381,11 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 ### `evaluate_script`
 
-**Description:** Evaluates a JavaScript function in the selected frame (isolated world by default, or page main world with mainWorld=true) without forcing Debugger activation, or in a paused call frame by frameIndex while execution is paused. Inline JSON results truncate at 8192 characters and binary ArrayBuffer/typed-array results require outputFile; localFilePath passes one host file (<=10 MiB running, <=512 KiB paused) as {localFile: {path, name, size, base64, text?}}. File I/O enforces --allowedRoots.
+**Description:** Evaluates a JavaScript function in the selected frame (isolated world by default, or page main world with mainWorld=true) without forcing Debugger activation, or in a paused call frame by frameIndex while execution is paused. Returns early with {resultType: "paused", paused: true} (without writing outputFile) if running execution hits a debugger breakpoint. Inline JSON results truncate at 8192 characters and binary ArrayBuffer/typed-array results require outputFile; localFilePath passes one host file (<=10 MiB running, <=512 KiB paused) as {localFile: {path, name, size, base64, text?}}. File I/O enforces --allowedRoots.
 
 **Result fields** · `readOnlyHint=false`
 
-`resultType`?, `value`?, `filename`?, `byteLength`?, `charLength`?, `truncated`?
+`resultType`?, `value`?, `filename`?, `byteLength`?, `charLength`?, `truncated`?, `paused`?
 
 **Parameters:**
 

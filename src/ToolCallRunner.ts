@@ -6,10 +6,13 @@
 
 import {ToolError} from './ToolError.js';
 
+export const DEFAULT_DRAIN_TIMEOUT_MS = 2_000;
+
 interface RunAbortableOperationOptions {
   timeoutMs: number;
   timeoutMessage: string;
   signal?: AbortSignal;
+  drainTimeoutMs?: number;
 }
 
 type SettledResult<T> =
@@ -30,10 +33,11 @@ function abortError(signal: AbortSignal): Error {
 /**
  * Runs a tool operation with a linked cancellation signal.
  *
- * Cancellation is observable immediately by the operation, but this function
- * does not settle until the underlying promise has settled. Callers can
- * therefore release exclusivity locks in a finally block without allowing a
- * timed-out operation to continue concurrently with the next tool call.
+ * Cancellation is observable immediately by the operation, and this function
+ * waits up to `drainTimeoutMs` for the underlying promise to settle so normal
+ * cancellable work drains before exclusivity locks are released. If an
+ * uncooperative underlying call still hangs past `drainTimeoutMs`, we fail
+ * closed with a clear diagnostic rather than deadlocking the mutex forever.
  */
 export async function runAbortableOperation<T>(
   operation: (signal: AbortSignal) => Promise<T>,
@@ -41,6 +45,7 @@ export async function runAbortableOperation<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const externalSignal = options.signal;
+  const drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS;
 
   const abortFromExternalSignal = () => {
     controller.abort(abortError(externalSignal!));
@@ -80,9 +85,36 @@ export async function runAbortableOperation<T>(
   try {
     const first = await Promise.race([settled, aborted]);
     if (first === 'aborted' || controller.signal.aborted) {
-      // Drain the operation before returning so the caller can safely release
-      // its mutex. Cancellable operations should react to the linked signal.
-      const finalResult = first === 'aborted' ? await settled : first;
+      let drainTimerId: ReturnType<typeof setTimeout> | undefined;
+      const drainTimedOut = new Promise<'drain_timeout'>(resolve => {
+        drainTimerId = setTimeout(
+          () => resolve('drain_timeout'),
+          drainTimeoutMs,
+        );
+        drainTimerId.unref?.();
+      });
+      let finalResult: SettledResult<T> | 'drain_timeout';
+      try {
+        finalResult =
+          first === 'aborted'
+            ? await Promise.race([settled, drainTimedOut])
+            : first;
+      } finally {
+        if (drainTimerId) {
+          clearTimeout(drainTimerId);
+        }
+      }
+
+      if (finalResult === 'drain_timeout') {
+        const baseError = abortError(controller.signal);
+        const isTimeout = /timed?\s*out|timeout/i.test(baseError.message);
+        throw new ToolError(
+          isTimeout ? 'TIMEOUT' : 'CANCELLED',
+          `${baseError.message} (underlying browser operation did not settle within ${drainTimeoutMs}ms after cancellation; inspect current page/debugger state before continuing).`,
+          {cause: baseError, retryable: false},
+        );
+      }
+
       if (
         finalResult.status === 'rejected' &&
         finalResult.reason instanceof ToolError &&
