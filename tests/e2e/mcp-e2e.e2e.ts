@@ -3012,13 +3012,20 @@ await describe('MCP end-to-end real Chrome contract suite', async () => {
     const resumed = await callTool('pause_or_resume', {action: 'resume'});
     assert.equal(resumed.structured?.ok, true, resumed.text);
 
-    // Wait briefly for the resumed async timer to finish cleanly.
-    await new Promise(r => setTimeout(r, 120));
-    const check = await callTool('evaluate_script', {
-      mainWorld: true,
-      function: '() => Boolean(window.__resumedCompleted)',
-    });
-    assert.equal(check.structured?.data?.value, true);
+    // Poll until the resumed async timer finishes cleanly (avoids CI runner jitter).
+    let resumedDone = false;
+    for (let i = 0; i < 40; i++) {
+      const check = await callTool('evaluate_script', {
+        mainWorld: true,
+        function: '() => Boolean(window.__resumedCompleted)',
+      });
+      if (check.structured?.data?.value === true) {
+        resumedDone = true;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.equal(resumedDone, true);
 
     // Open a second tab, close it with close_page, then shut down with close_browser and verify lazy relaunch.
     const opened = await callTool('new_page', {url: `${baseUrl}/a`});

@@ -77,17 +77,33 @@ export async function ensureBrowserConnected(options: {
     const endpoint = json.webSocketDebuggerUrl;
 
     logger('Connecting Patchright via resolved CDP WebSocket endpoint');
-    let browser: Browser;
-    try {
-      browser = await chromium.connectOverCDP(endpoint);
-    } catch (error) {
-      if (isBrowserOccupiedError(error)) {
-        throw new Error(
-          `${BROWSER_OCCUPIED_MESSAGE} The CDP endpoint ${options.browserURL} appears to be in use.`,
-          {cause: error},
-        );
+    let browser: Browser | undefined;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        browser = await chromium.connectOverCDP(endpoint);
+        break;
+      } catch (error) {
+        lastError = error;
+        if (isBrowserOccupiedError(error) && attempt < 3) {
+          await new Promise(resolve =>
+            setTimeout(resolve, 100 * (attempt + 1)),
+          );
+          continue;
+        }
+        if (isBrowserOccupiedError(error)) {
+          throw new Error(
+            `${BROWSER_OCCUPIED_MESSAGE} The CDP endpoint ${options.browserURL} appears to be in use.`,
+            {cause: error},
+          );
+        }
+        throw error;
       }
-      throw error;
+    }
+    if (!browser) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('Failed to connect over CDP');
     }
     logger('Connected Patchright');
 
