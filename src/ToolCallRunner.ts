@@ -91,7 +91,6 @@ export async function runAbortableOperation<T>(
           () => resolve('drain_timeout'),
           drainTimeoutMs,
         );
-        drainTimerId.unref?.();
       });
       let finalResult: SettledResult<T> | 'drain_timeout';
       try {
