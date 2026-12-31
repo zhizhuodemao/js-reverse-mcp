@@ -115,6 +115,12 @@ export const selectPage = defineTool({
   },
   outputSchema: PAGES_SNAPSHOT_OUTPUT_SCHEMA,
   schema: {
+    activate: zod
+      .boolean()
+      .optional()
+      .describe(
+        'Bring the tab and its window to the foreground. Defaults to false with --background, true otherwise. In background mode, request true only for an explicit user handoff.',
+      ),
     pageIdx: zod
       .number()
       .int()
@@ -126,7 +132,9 @@ export const selectPage = defineTool({
   handler: async (request, response, context) => {
     const page = context.getPageByIdx(request.params.pageIdx);
     assertBrowserUrlAllowed(page.url());
-    await page.bringToFront();
+    if (request.params.activate ?? !context.background) {
+      await page.bringToFront();
+    }
     await context.selectPage(page);
     await appendPagesSnapshot(response, context);
   },
@@ -135,7 +143,7 @@ export const selectPage = defineTool({
 export const newPage = defineTool({
   name: 'new_page',
   description:
-    'Opens a URL in a new browser page (reusing an existing about:blank tab if present) and selects it. Waits for DOMContentLoaded only; preserves cookies, storage, and cache.',
+    'Opens a URL and selects it for MCP. Reuses a blank tab if present, except in --background mode where only the MCP startup tab can be reused. Waits for DOMContentLoaded only; preserves cookies, storage, and cache.',
   annotations: {
     title: 'New Page',
     category: ToolCategory.NAVIGATION,
@@ -158,10 +166,11 @@ export const newPage = defineTool({
     // If a blank tab is still around (either the startup one or an explicitly
     // requested one), navigate it in place instead of opening another tab —
     // avoids the "two about:blank" UX on first MCP tool call.
-    const existingBlank = context
-      .getPages()
-      .find(p => p.url() === 'about:blank');
-    const page = existingBlank ?? (await context.newPage());
+    // In background mode only BackgroundPages knows which blank tab we own.
+    const existingBlank = context.background
+      ? undefined
+      : context.getPages().find(p => p.url() === 'about:blank');
+    const page = existingBlank ?? (await context.newPage(request.signal));
     if (existingBlank) {
       await context.selectPage(existingBlank);
     }

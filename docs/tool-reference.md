@@ -160,7 +160,7 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 ### `new_page`
 
-**Description:** Opens a URL in a new browser page (reusing an existing about:blank tab if present) and selects it. Waits for DOMContentLoaded only; preserves cookies, storage, and cache.
+**Description:** Opens a URL and selects it for MCP. Reuses a blank tab if present, except in --background mode where only the MCP startup tab can be reused. Waits for DOMContentLoaded only; preserves cookies, storage, and cache.
 
 **Result fields** · `readOnlyHint=false`
 
@@ -201,6 +201,7 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 
 **Parameters:**
 
+- **activate** (boolean) _(optional)_: Bring the tab and its window to the foreground. Defaults to false with --background, true otherwise. In background mode, request true only for an explicit user handoff.
 - **pageIdx** (integer) **(required)**: Zero-based page index from [`list_pages`](#list_pages). Indices may shift when pages open or close.
 
 ---
@@ -738,6 +739,10 @@ See the [runtime guide](design.en.md) or [中文设计文档](design.md) for tar
 ---
 
 ## CLI Configuration
+
+- **`--background`**
+  Start headed Chrome minimized. Open tabs and select MCP targets in the background. With --browserUrl, keep the existing window state. Incompatible with --cloak.
+  - **Type:** boolean
 
 - **`--browserUrl`, `-u`**
   Connect to a running Chrome instance via CDP HTTP endpoint (e.g., http://127.0.0.1:9222). The MCP will probe the endpoint to find the WebSocket debugger URL.

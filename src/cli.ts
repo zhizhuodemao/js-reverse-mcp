@@ -8,6 +8,12 @@ import type {YargsOptions} from './third_party/index.js';
 import {yargs, hideBin} from './third_party/index.js';
 
 export const cliOptions = {
+  background: {
+    type: 'boolean',
+    description:
+      'Start headed Chrome minimized. Open tabs and select MCP targets in the background. With --browserUrl, keep the existing window state. Incompatible with --cloak.',
+    conflicts: ['cloak'],
+  },
   browserUrl: {
     type: 'string',
     description:
@@ -64,6 +70,10 @@ export function parseArguments(version: string, argv = process.argv) {
       [
         '$0',
         'Launch system Chrome (stable) with the default persistent profile',
+      ],
+      [
+        '$0 --background --isolated',
+        'Start a temporary minimized Chrome window. Use select_page with activate=true to show a tab.',
       ],
       [
         '$0 --cloak',

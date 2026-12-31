@@ -9,6 +9,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import type {BackgroundPages} from './BackgroundPages.js';
 import {CdpSessionProvider} from './CdpSessionProvider.js';
 import {DebuggerContext} from './DebuggerContext.js';
 import {extractUrlLikeFromDevToolsTitle, urlsEqual} from './DevtoolsUtils.js';
@@ -83,7 +84,11 @@ export class McpContext implements Context {
   #blockedUrls = new WeakMap<Page, string[]>();
   #deviceEmulation = new WeakMap<Page, DeviceEmulationState>();
 
-  private constructor(browserContext: BrowserContext, logger: Debugger) {
+  private constructor(
+    browserContext: BrowserContext,
+    logger: Debugger,
+    private readonly backgroundPages?: BackgroundPages,
+  ) {
     this.browserContext = browserContext;
     this.sessionProvider = new CdpSessionProvider(browserContext);
     this.logger = logger;
@@ -252,8 +257,12 @@ export class McpContext implements Context {
     }
   }
 
-  static async from(browserContext: BrowserContext, logger: Debugger) {
-    const context = new McpContext(browserContext, logger);
+  static async from(
+    browserContext: BrowserContext,
+    logger: Debugger,
+    backgroundPages?: BackgroundPages,
+  ) {
+    const context = new McpContext(browserContext, logger, backgroundPages);
     await context.#init();
     return context;
   }
@@ -284,8 +293,14 @@ export class McpContext implements Context {
     return this.#networkCollector.clear(page);
   }
 
-  async newPage(): Promise<Page> {
-    const page = await this.browserContext.newPage();
+  get background(): boolean {
+    return this.backgroundPages !== undefined;
+  }
+
+  async newPage(signal?: AbortSignal): Promise<Page> {
+    const page = this.backgroundPages
+      ? await this.backgroundPages.newPage(signal)
+      : await this.browserContext.newPage();
     await this.createPagesSnapshot();
     await this.selectPage(page);
     // Always add to network collector — its Playwright listeners are active

@@ -174,12 +174,13 @@ export interface Response<
  * Only add methods required by tools/*.
  */
 export type Context = Readonly<{
+  background?: boolean;
   createPagesSnapshot(): Promise<Page[]>;
   getSelectedPage(): Page;
   getPages(): Page[];
   getPageByIdx(idx: number): Page;
   isPageSelected(page: Page): boolean;
-  newPage(): Promise<Page>;
+  newPage(signal?: AbortSignal): Promise<Page>;
   closePage(pageIdx: number): Promise<void>;
   closeBrowser?(): Promise<{
     closed: boolean;

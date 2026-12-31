@@ -8,6 +8,7 @@ import type fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import {BackgroundPages} from './BackgroundPages.js';
 import {setupCloak} from './cloak.js';
 import {logger} from './logger.js';
 import {SingleFlight} from './SingleFlight.js';
@@ -23,6 +24,7 @@ export interface BrowserResult {
   browser: Browser | undefined;
   context: BrowserContext;
   closeMode: BrowserCloseMode;
+  backgroundPages?: BackgroundPages;
 }
 
 let browserResult: BrowserResult | undefined;
@@ -53,9 +55,79 @@ const DEFAULT_CLOAK_DATA_DIR = path.join(
   'chrome-devtools-mcp',
   'cloak-profile',
 );
+// Patchright's default Chromium switches, copied from chromiumSwitches in
+// @zhizhuodemao/patchright-core 1.61.1-mcp.3 (one duplicate entry dropped).
+// Background persistent launches set ignoreDefaultArgs: true, which drops all
+// of them, including --disable-blink-features=AutomationControlled; without it
+// navigator.webdriver is true. Re-sync this list when upgrading Patchright.
+const PATCHRIGHT_DISABLED_FEATURES = [
+  'AvoidUnnecessaryBeforeUnloadCheckSync',
+  'BoundaryEventDispatchTracksNodeRemoval',
+  'DestroyProfileOnBrowserClose',
+  'DialMediaRouteProvider',
+  'GlobalMediaControls',
+  'HttpsUpgrades',
+  'LensOverlay',
+  'MediaRouter',
+  'PaintHolding',
+  'ThirdPartyStoragePartitioning',
+  'Translate',
+  'AutoDeElevate',
+  'RenderDocument',
+  'OptimizationHints',
+  'msForceBrowserSignIn',
+  'msEdgeUpdateLaunchServicesPreferredVersion',
+];
+
+function patchrightDefaultSwitches(): string[] {
+  return [
+    '--disable-field-trial-config',
+    '--disable-background-networking',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-breakpad',
+    '--no-default-browser-check',
+    '--disable-dev-shm-usage',
+    '--disable-edgeupdater',
+    '--disable-features=' + PATCHRIGHT_DISABLED_FEATURES.join(','),
+    ...(process.env.PLAYWRIGHT_LEGACY_SCREENSHOT
+      ? []
+      : ['--enable-features=CDPScreenshotNewSurface']),
+    '--disable-hang-monitor',
+    '--disable-prompt-on-repost',
+    '--disable-renderer-backgrounding',
+    '--force-color-profile=srgb',
+    '--no-first-run',
+    '--password-store=basic',
+    '--use-mock-keychain',
+    '--no-service-autorun',
+    '--export-tagged-pdf',
+    '--disable-search-engine-choice-screen',
+    '--edge-skip-compat-layer-relaunch',
+    '--disable-infobars',
+    '--disable-sync',
+    '--disable-blink-features=AutomationControlled',
+  ];
+}
+
+// Same order as Patchright: default switches, caller args, profile, pipe.
+// --no-startup-window replaces the about:blank page Patchright would open.
+export function backgroundPersistentArgs(
+  args: string[],
+  userDataDir: string,
+): string[] {
+  return [
+    ...patchrightDefaultSwitches(),
+    ...args,
+    `--user-data-dir=${path.resolve(userDataDir)}`,
+    '--remote-debugging-pipe',
+    '--no-startup-window',
+  ];
+}
 
 export async function ensureBrowserConnected(options: {
   browserURL?: string;
+  background?: boolean;
 }): Promise<BrowserResult> {
   if (browserResult) {
     return browserResult;
@@ -119,6 +191,9 @@ export async function ensureBrowserConnected(options: {
       browser,
       context,
       closeMode: 'connected-cdp',
+      backgroundPages: options.background
+        ? new BackgroundPages(context)
+        : undefined,
     };
     browserResult = result;
 
@@ -137,14 +212,31 @@ export async function ensureBrowserConnected(options: {
 interface McpLaunchOptions {
   userDataDir?: string;
   isolated: boolean;
+  background?: boolean;
   logFile?: fs.WriteStream;
   cloak?: boolean;
+}
+
+async function initializeBackground(
+  result: BrowserResult,
+): Promise<BrowserResult> {
+  try {
+    const pages = new BackgroundPages(result.context);
+    await pages.initializeWindow(result.closeMode === 'launched');
+    return {...result, backgroundPages: pages};
+  } catch (error) {
+    await closeBrowserResult(result, 'Failed to initialize background window');
+    throw error;
+  }
 }
 
 export async function launch(
   options: McpLaunchOptions,
 ): Promise<BrowserResult> {
   const {isolated} = options;
+  if (options.background && options.cloak) {
+    throw new Error('--background and --cloak cannot be used together');
+  }
 
   // --cloak: resolve the CloakBrowser binary and fingerprint seed before
   // anything else. For persistent profiles the seed is persisted there so the
@@ -201,6 +293,15 @@ export async function launch(
 
     const context = await browser.newContext(contextOptions);
 
+    if (options.background) {
+      // launch() already passes --no-startup-window for non-persistent Chrome.
+      return await initializeBackground({
+        browser,
+        context,
+        closeMode: 'launched',
+      });
+    }
+
     if (context.pages().length === 0) {
       await context.newPage();
     }
@@ -214,15 +315,31 @@ export async function launch(
   // returned above; assert via the non-null assertion to satisfy the type.
   const userDataDir = persistentProfileDir!;
   try {
+    // Persistent launches normally open about:blank and wait for it before
+    // returning. Supply the pipe and profile ourselves so CDP can create the
+    // first window minimized, with no public debugging port or focus flash.
+    const launchArgs = options.background
+      ? {
+          ignoreDefaultArgs: true,
+          args: backgroundPersistentArgs(args, userDataDir),
+        }
+      : {args};
     const context = await chromium.launchPersistentContext(userDataDir, {
       channel,
       executablePath,
       headless: false,
       chromiumSandbox: true,
-      args,
+      ...launchArgs,
       ...contextOptions,
     });
 
+    if (options.background) {
+      return await initializeBackground({
+        browser: undefined,
+        context,
+        closeMode: 'persistent-context',
+      });
+    }
     return {browser: undefined, context, closeMode: 'persistent-context'};
   } catch (error) {
     if (isBrowserOccupiedError(error)) {

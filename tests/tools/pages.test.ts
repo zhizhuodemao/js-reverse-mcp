@@ -9,6 +9,7 @@ import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
 
 import {McpContext} from '../../src/McpContext.js';
+import {McpResponse} from '../../src/McpResponse.js';
 import type {BrowserContext, Debugger} from '../../src/third_party/index.js';
 import {
   closeBrowser,
@@ -190,6 +191,44 @@ test('navigate_page accepts a same-URL history event even when goBack returns nu
   assert.equal(structured.paused, false);
 });
 
+for (const [background, activate, expectedActivations] of [
+  [false, undefined, 1],
+  [true, undefined, 0],
+  [true, true, 1],
+  [false, false, 0],
+] as const) {
+  test(`select_page selects the target with background=${background}, activate=${activate}`, async () => {
+    let activations = 0;
+    let selected: unknown;
+    const main = {};
+    const page = {
+      url: () => 'https://example.test/',
+      mainFrame: () => main,
+      bringToFront: async () => {
+        activations++;
+      },
+    };
+    await selectPage.handler(
+      {params: {pageIdx: 0, activate}},
+      new McpResponse(),
+      {
+        background,
+        getPageByIdx: () => page,
+        selectPage: async (target: unknown) => {
+          selected = target;
+        },
+        createPagesSnapshot: async () => [page],
+        getPages: () => [page],
+        isPageSelected: (candidate: unknown) => candidate === selected,
+        getSelectedPage: () => selected,
+        getSelectedFrame: () => main,
+      } as never,
+    );
+    assert.equal(selected, page);
+    assert.equal(activations, expectedActivations);
+  });
+}
+
 test('select_page waits for target selection before returning its snapshot', async () => {
   const selected = Promise.withResolvers<void>();
   const mainFrame = {};
@@ -240,6 +279,46 @@ test('createPagesSnapshot handles an empty browser page list without throwing', 
   assert.deepEqual(context.getPages(), []);
   assert.throws(() => context.getSelectedPage(), /No page selected/);
   context.dispose();
+});
+
+test('new_page in background mode leaves an existing blank tab untouched', async () => {
+  const main = {};
+  const blank = {
+    url: () => 'about:blank',
+    mainFrame: () => main,
+    goto: async () => assert.fail('Navigated the existing tab'),
+  };
+  let url = 'about:blank';
+  const created = {
+    url: () => url,
+    mainFrame: () => main,
+    goto: async (target: string) => {
+      url = target;
+    },
+  };
+  const pages: Array<typeof created> = [blank];
+  const target = 'https://example.test/';
+  await newPage.handler(
+    {params: {url: target, timeout: undefined}},
+    new McpResponse(),
+    {
+      background: true,
+      getPages: () => pages,
+      newPage: async () => {
+        pages.push(created);
+        return created;
+      },
+      selectPage: async (page: unknown) => assert.equal(page, created),
+      createPagesSnapshot: async () => pages,
+      isPageSelected: (candidate: unknown) => candidate === created,
+      getSelectedPage: () => created,
+      getSelectedFrame: () => main,
+    } as never,
+  );
+  assert.deepEqual(
+    pages.map(page => page.url()),
+    ['about:blank', target],
+  );
 });
 
 test('new_page shows the selected 21st tab and list_pages still defaults to the first page', async () => {
