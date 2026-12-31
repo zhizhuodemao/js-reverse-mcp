@@ -90,10 +90,12 @@ async function getContext(): Promise<McpContext> {
   if (args.browserUrl) {
     result = await ensureBrowserConnected({
       browserURL: args.browserUrl,
+      background: args.background,
     });
   } else {
     result = await ensureBrowserLaunched({
       isolated: args.isolated,
+      background: args.background,
       logFile,
       cloak: args.cloak,
     });
@@ -101,7 +103,11 @@ async function getContext(): Promise<McpContext> {
 
   if (!context || context.browserContext !== result.context) {
     context?.dispose();
-    context = await McpContext.from(result.context, logger);
+    context = await McpContext.from(
+      result.context,
+      logger,
+      result.backgroundPages,
+    );
   }
   return context;
 }
